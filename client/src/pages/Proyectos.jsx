@@ -10,8 +10,9 @@ import {
   duplicateProyecto,
   proyectoDe,
   renameProyecto,
-  subscribeProyectos,
+  subscribeProyectosDe,
 } from '../data/proyectos.js';
+import { removeEditor, setAcceso, subscribeEditores } from '../data/roles.js';
 import { DEFAULT_SLIDES, TITLE } from '../simposio.js';
 import { useAdmin } from '../components/AdminGate.jsx';
 import { plural } from '../letter.js';
@@ -24,7 +25,8 @@ const BASES = [
 
 /** Admin home: every project (presentation + its own sessions), create / duplicate / rename / delete. */
 export default function Proyectos() {
-  const { user, logout } = useAdmin();
+  const { user, rol, logout } = useAdmin();
+  const superadmin = rol.superadmin;
   const navigate = useNavigate();
   const [proyectos, setProyectos] = useState(null);
   const [evento, setEvento] = useState(null);
@@ -32,7 +34,7 @@ export default function Proyectos() {
   const [nombre, setNombre] = useState('');
   const [base, setBase] = useState('blank');
 
-  useEffect(() => subscribeProyectos(db, setProyectos, (e) => setError(e.message)), []);
+  useEffect(() => subscribeProyectosDe(db, rol, setProyectos, (e) => setError(e.message)), [rol]);
   useEffect(() => onSnapshot(eventoRef(db), (s) => setEvento(s.exists() ? s.data() : null), (e) => setError(e.message)), []);
 
   const run = (fn) =>
@@ -44,6 +46,7 @@ export default function Proyectos() {
   const live = evento?.status === 'live';
   const onScreen = proyectoDe(evento);
   const liveProyecto = live ? proyectos?.find((p) => p.id === onScreen) : null;
+  const liveVisible = live && (superadmin || liveProyecto);
 
   const create = (e) => {
     e.preventDefault();
@@ -59,7 +62,7 @@ export default function Proyectos() {
     <main className="page page--wide">
       <header className="toolbar">
         <strong>{TITLE}</strong>
-        {live ? (
+        {liveVisible ? (
           <Link className="badge badge--live" to={`/admin/p/${onScreen}`}>
             En vivo · {liveProyecto?.nombre ?? onScreen} · {evento.sessionLabel} →
           </Link>
@@ -67,11 +70,14 @@ export default function Proyectos() {
           <span className="badge">Sin sesión activa</span>
         )}
         <span className="spacer" />
-        <span className="muted small">{user.email}</span>
+        <span className="muted small">
+          {user.email} · {superadmin ? 'superadministrador' : 'administrador'}
+        </span>
         <button onClick={logout}>Salir</button>
       </header>
       {error && <p className="error">{error}</p>}
 
+      {superadmin && (
       <section className="card">
         <h3>Nuevo proyecto</h3>
         <p className="muted">
@@ -92,9 +98,10 @@ export default function Proyectos() {
           </button>
         </form>
       </section>
+      )}
 
       <section className="card">
-        <h3>Proyectos</h3>
+        <h3>{superadmin ? 'Proyectos' : 'Mis proyectos'}</h3>
         {!proyectos && <p className="muted">Cargando…</p>}
         <ul className="list">
           {proyectos?.map((p) => {
@@ -116,6 +123,8 @@ export default function Proyectos() {
                 <Link className="button" to={`/admin/p/${p.id}/editor`}>
                   ✎ Editar
                 </Link>
+                {superadmin && (
+                  <>
                 <button onClick={() => run(() => duplicateProyecto(db, p.id))}>⧉ Duplicar</button>
                 <button
                   onClick={() => {
@@ -138,12 +147,59 @@ export default function Proyectos() {
                 >
                   Eliminar
                 </button>
+                  </>
+                )}
               </li>
             );
           })}
-          {proyectos && !proyectos.length && <li className="muted">Aún no hay proyectos.</li>}
+          {proyectos && !proyectos.length && (
+            <li className="muted">{superadmin ? 'Aún no hay proyectos.' : 'Aún no tienes proyectos asignados.'}</li>
+          )}
         </ul>
       </section>
+
+      {superadmin && proyectos && <Accesos proyectos={proyectos} run={run} />}
     </main>
+  );
+}
+
+/** Superadmins choose which projects each project admin can open. */
+function Accesos({ proyectos, run }) {
+  const [editores, setEditores] = useState(null);
+  useEffect(() => subscribeEditores(db, setEditores), []);
+  if (!editores) return null;
+  return (
+    <section className="card">
+      <h3>Accesos de administradores de proyecto</h3>
+      <p className="muted">
+        Cada administrador de proyecto solo ve, edita y presenta los proyectos marcados. Las cuentas se crean con{' '}
+        <code>node scripts/usuarios.mjs</code>.
+      </p>
+      <ul className="list">
+        {editores.map((e) => (
+          <li key={e.uid}>
+            <b>{e.email}</b>
+            {proyectos.map((p) => (
+              <label key={p.id} className="row">
+                <input
+                  type="checkbox"
+                  checked={e.proyectos.includes(p.id)}
+                  onChange={(ev) => run(() => setAcceso(db, e.uid, p.id, ev.target.checked))}
+                />
+                {p.nombre}
+              </label>
+            ))}
+            <span className="spacer" />
+            <button
+              className="danger"
+              onClick={() => confirm(`¿Quitar todos los accesos de ${e.email}?`) && run(() => removeEditor(db, e.uid))}
+            >
+              Quitar acceso
+            </button>
+          </li>
+        ))}
+        {!editores.length && <li className="muted">No hay administradores de proyecto.</li>}
+      </ul>
+    </section>
   );
 }

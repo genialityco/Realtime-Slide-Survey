@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { auth, db } from '../firebase.js';
-import { isAdmin } from '../data/evento.js';
 import { ensureProyectos } from '../data/proyectos.js';
+import { getRol, puede } from '../data/roles.js';
 
 const AdminContext = createContext(null);
 export const useAdmin = () => useContext(AdminContext);
@@ -11,15 +11,18 @@ export const useAdmin = () => useContext(AdminContext);
 export default function AdminGate({ children }) {
   const [status, setStatus] = useState('checking'); // checking | ok | login | forbidden
   const [user, setUser] = useState(null);
+  const [rol, setRol] = useState(null);
 
   useEffect(
     () =>
       onAuthStateChanged(auth, async (u) => {
         setUser(u);
         if (!u || u.isAnonymous) return setStatus('login');
-        if (!(await isAdmin(db, u.uid))) return setStatus('forbidden');
+        const r = await getRol(db, u.uid);
+        setRol(r);
+        if (!r) return setStatus('forbidden');
         // First visit after projects were introduced: the existing presentation becomes the first project.
-        await ensureProyectos(db).catch(console.error);
+        if (r.superadmin) await ensureProyectos(db).catch(console.error);
         setStatus('ok');
       }),
     [],
@@ -27,7 +30,8 @@ export default function AdminGate({ children }) {
 
   if (status === 'checking') return <main className="page">Cargando…</main>;
   if (status === 'ok') {
-    return <AdminContext.Provider value={{ user, logout: () => signOut(auth) }}>{children}</AdminContext.Provider>;
+    const value = { user, rol, puede: (pid) => puede(rol, pid), logout: () => signOut(auth) };
+    return <AdminContext.Provider value={value}>{children}</AdminContext.Provider>;
   }
   if (status === 'forbidden') {
     return (
@@ -41,6 +45,17 @@ export default function AdminGate({ children }) {
     );
   }
   return <Login />;
+}
+
+/** Shown on a project page the signed-in admin has no access to. */
+export function SinAcceso() {
+  return (
+    <main className="page page--narrow">
+      <h2>Sin acceso a este proyecto</h2>
+      <p className="muted">Pide a un superadministrador que te lo asigne.</p>
+      <a href="/admin">← Mis proyectos</a>
+    </main>
+  );
 }
 
 function Login() {

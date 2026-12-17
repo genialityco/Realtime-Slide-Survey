@@ -16,7 +16,7 @@ import { attendeesCsv, downloadText, resultsCsv } from '../data/export.js';
 import { proyectoDe, selectProyecto, subscribeProyecto } from '../data/proyectos.js';
 import SlideView from '../components/SlideView.jsx';
 import QrCode from '../components/QrCode.jsx';
-import { useAdmin } from '../components/AdminGate.jsx';
+import { SinAcceso, useAdmin } from '../components/AdminGate.jsx';
 import { plural } from '../letter.js';
 import { stripRich } from '../rich-text.js';
 import { formatDate, joinUrl } from '../local.js';
@@ -25,16 +25,17 @@ import { currentSlide, useEvento, usePublishResults, useSlideKeys } from '../use
 /** Control panel of one project: start a session, drive it live, its saved sessions and results. */
 export default function Presenter() {
   const { proyectoId } = useParams();
-  const { user, logout } = useAdmin();
+  const { user, rol, puede, logout } = useAdmin();
   const { state, error, run } = useEvento();
   const [proyecto, setProyecto] = useState(null);
   useEffect(() => subscribeProyecto(db, proyectoId, setProyecto), [proyectoId]);
 
   // The live session (and the projector) may belong to another project: only drive it from its own panel.
-  const here = state && proyectoDe(state.evento) === proyectoId;
+  const here = state && proyectoDe(state.evento) === proyectoId && puede(proyectoId);
   usePublishResults(here ? state : null, run);
   useSlideKeys(here ? state : null, run);
 
+  if (!puede(proyectoId)) return <SinAcceso />;
   if (!state || !proyecto) return <main className="page">{error || 'Conectando…'}</main>;
   if (!proyecto.saved) {
     return (
@@ -78,15 +79,22 @@ export default function Presenter() {
       {liveHere ? (
         <LiveControls state={state} run={run} url={url} />
       ) : (
-        <StartSession evento={evento} proyectoId={proyectoId} onScreen={here} liveName={live ? state.proyecto?.nombre : null} run={run} />
+        <StartSession
+          evento={evento}
+          proyectoId={proyectoId}
+          onScreen={here}
+          liveName={live ? state.proyecto?.nombre : null}
+          canEndOther={puede(proyectoDe(evento))}
+          run={run}
+        />
       )}
 
-      <Sessions proyectoId={proyectoId} refreshKey={`${evento.sessionId}:${evento.status}`} />
+      <Sessions proyectoId={proyectoId} superadmin={rol.superadmin} refreshKey={`${evento.sessionId}:${evento.status}`} />
     </main>
   );
 }
 
-function StartSession({ evento, proyectoId, onScreen, liveName, run }) {
+function StartSession({ evento, proyectoId, onScreen, liveName, canEndOther, run }) {
   const [label, setLabel] = useState('');
   const liveElsewhere = evento.status === 'live';
   return (
@@ -96,7 +104,12 @@ function StartSession({ evento, proyectoId, onScreen, liveName, run }) {
         Cada sesión guarda sus votos por separado (p. ej. «Ensayo», «Día 1»). La encuesta es anónima: un voto por
         celular y pregunta.
       </p>
-      {liveElsewhere && (
+      {liveElsewhere && !canEndOther && (
+        <p className="warn">
+          Hay una sesión en vivo de otro proyecto ({evento.sessionLabel}). Podrás iniciar la tuya cuando la finalicen.
+        </p>
+      )}
+      {liveElsewhere && canEndOther && (
         <p className="warn">
           Hay una sesión en vivo de otro proyecto (<Link to={`/admin/p/${proyectoDe(evento)}`}>{liveName ?? 'ver'}</Link> ·{' '}
           {evento.sessionLabel}). Al iniciar aquí, esa sesión se finaliza y el público pasa a este proyecto.
@@ -111,7 +124,9 @@ function StartSession({ evento, proyectoId, onScreen, liveName, run }) {
         }}
       >
         <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Nombre de la sesión (p. ej. Día 1)" />
-        <button className="primary">▶ Iniciar</button>
+        <button className="primary" disabled={liveElsewhere && !canEndOther}>
+          ▶ Iniciar
+        </button>
         <span className="spacer" />
         {!liveElsewhere && !onScreen && (
           <button
@@ -226,12 +241,12 @@ function LiveControls({ state, run, url }) {
   );
 }
 
-function Sessions({ proyectoId, refreshKey }) {
+function Sessions({ proyectoId, superadmin, refreshKey }) {
   const [sessions, setSessions] = useState(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    listSessions(db, proyectoId).then(setSessions).catch((e) => setError(e.message));
+    listSessions(db, proyectoId, { superadmin }).then(setSessions).catch((e) => setError(e.message));
   }, [proyectoId, refreshKey]);
 
   const exportCsv = async (s, kind) => {

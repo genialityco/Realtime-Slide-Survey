@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { SinAcceso, useAdmin } from '../components/AdminGate.jsx';
 import { onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase.js';
 import { eventoRef } from '../data/evento.js';
@@ -30,6 +31,7 @@ const newSlide = (type, style) => ({
 
 export default function Editor() {
   const { proyectoId } = useParams();
+  const { puede } = useAdmin();
   const [saved, setSaved] = useState(null); // { slides, imagenes } as stored
   const [slides, setSlides] = useState(null);
   const [imagenes, setImagenes] = useState([]);
@@ -70,6 +72,7 @@ export default function Editor() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
+  if (!puede(proyectoId)) return <SinAcceso />;
   if (!slides) return <main className="page">{error || 'Cargando…'}</main>;
   if (!saved.saved) {
     return (

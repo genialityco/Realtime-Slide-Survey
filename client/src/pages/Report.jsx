@@ -5,9 +5,11 @@ import { sessionReport } from '../data/evento.js';
 import { attendeesCsv, downloadText, resultsCsv } from '../data/export.js';
 import { formatDate } from '../local.js';
 import SlideView from '../components/SlideView.jsx';
+import { SinAcceso, useAdmin } from '../components/AdminGate.jsx';
 
 export default function Report() {
   const { sessionId } = useParams();
+  const { puede } = useAdmin();
   const [report, setReport] = useState(null);
   const [error, setError] = useState('');
 
@@ -17,6 +19,7 @@ export default function Report() {
 
   if (!report) return <main className="page">{error || 'Cargando…'}</main>;
   const { session, polls, attendeeCount } = report;
+  if (!puede(session.proyectoId)) return <SinAcceso />;
   const slug = `${(session.label ?? 'sesion').replace(/\W+/g, '-')}-${session.id}`;
 
   return (

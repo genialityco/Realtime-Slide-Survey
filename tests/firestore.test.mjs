@@ -17,7 +17,9 @@ import {
   saveProyecto,
   selectProyecto,
   subscribeProyecto,
+  subscribeProyectosDe,
 } from '../client/src/data/proyectos.js';
+import { getRol, puede, setAcceso } from '../client/src/data/roles.js';
 import {
   endSession,
   eventoRef,
@@ -499,4 +501,54 @@ test('only admins list, create or change projects; anyone reads one', async () =
     await assertFails(deleteDoc(proyectoRef(db, P)));
   }
   await assertSucceeds(getDocs(collection(admin, ROOT, 'evento', 'proyectos')));
+});
+
+// ── Roles: superadmin vs project admin ─────────────────────────────────────
+
+test('a project admin only sees, edits and presents their projects', async () => {
+  const otro = await createProyecto(admin, { nombre: 'Premios', slides: [twoOptionPoll('q1', '¿Quién gana?')] });
+  await env.withSecurityRulesDisabled((ctx) =>
+    setDoc(doc(ctx.firestore(), ROOT, 'admins'), { uids: ['admin-1'], editores: { 'ed-1': { email: 'ed@x.co', proyectos: [] } } }),
+  );
+  await setAcceso(admin, 'ed-1', otro, true); // superadmin gives access
+  const ed = env.authenticatedContext('ed-1', { email: 'ed@x.co' }).firestore();
+
+  const rol = await getRol(ed, 'ed-1');
+  assert.deepEqual(rol.proyectos, [otro]);
+  assert.equal(rol.superadmin, false);
+  assert.ok(puede(rol, otro) && !puede(rol, P));
+  assert.equal((await getRol(admin, 'admin-1')).superadmin, true);
+  assert.equal(await getRol(stranger, 'stranger'), null);
+
+  const mine = await waitFor((cb) => subscribeProyectosDe(ed, rol, cb), (l) => l.length === 1);
+  assert.equal(mine[0].nombre, 'Premios');
+
+  // Projects: edit their own, nothing else.
+  const { slides } = await getProyecto(ed, otro);
+  await saveProyecto(ed, otro, slides);
+  await assertFails(saveProyecto(ed, P, (await getProyecto(ed, P)).slides));
+  await assertFails(createProyecto(ed, { nombre: 'Nuevo' }));
+  await assertFails(deleteDoc(proyectoRef(ed, otro)));
+  await assertFails(getDocs(collection(ed, ROOT, 'evento', 'proyectos')));
+  await assertFails(setAcceso(ed, 'ed-1', P, true));
+
+  // Presenting: their project yes, the symposium no.
+  await assertFails(startSession(ed, P, 'Intento'));
+  const sid = await startSession(ed, otro, 'Gala');
+  const ev = async () => (await getDoc(eventoRef(ed))).data();
+  await goToSlide(ed, await ev(), 'q1');
+  const ana = phone('ana');
+  await ana.register('111111');
+  await ana.vote(sid, 'q1', '111111', 'si');
+  const report = await sessionReport(ed, sid);
+  assert.equal(report.polls[0].total, 1);
+  assert.deepEqual((await listSessions(ed, otro, { superadmin: false })).map((s) => s.id), [sid]);
+  await assertFails(getDocs(collection(ed, ROOT, 'evento', 'sesiones'))); // not other projects' sessions
+  await endSession(ed, await ev());
+
+  // A superadmin's live session of another project cannot be taken over.
+  const s2 = await startSession(admin, P, 'Simposio');
+  await assertFails(startSession(ed, otro, 'Gala 2', await ev()));
+  await assertFails(goToSlide(ed, await ev(), 'p1-inicial'));
+  await assertFails(getDocs(collection(ed, ROOT, 'evento', 'sesiones', s2, 'votos')));
 });

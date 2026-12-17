@@ -15,7 +15,7 @@ service cloud.firestore {
     }
 
     // ── Simposio de Leucemias Agudas y Crónicas ─────────────────────────────
-    //   simposio_leucemias_2026/admins                            { uids: [...] }  (set by hand / script)
+    //   simposio_leucemias_2026/admins                            { uids: [superadmins], editores: { uid: { email, proyectos } } }
     //   simposio_leucemias_2026/presentacion                      old single presentation (kept, read-only use)
     //   simposio_leucemias_2026/evento                            live state: project, session, current slide, results
     //   simposio_leucemias_2026/evento/proyectos/{pid}            one project: { nombre, slides, optionIds, imagenes }
@@ -27,9 +27,24 @@ service cloud.firestore {
       function signedIn() {
         return request.auth != null;
       }
+      function admins() {
+        return get(/databases/$(database)/documents/simposio_leucemias_2026/admins).data;
+      }
+      // Superadmin: every project, creating / deleting projects, giving access.
       function isAdmin() {
-        return signedIn()
-          && request.auth.uid in get(/databases/$(database)/documents/simposio_leucemias_2026/admins).data.uids;
+        return signedIn() && request.auth.uid in admins().uids;
+      }
+      // Project admin: only the projects listed in admins.editores[uid].proyectos.
+      function isEditor() {
+        return signedIn() && request.auth.uid in admins().get('editores', {});
+      }
+      function puedeProyecto(pid) {
+        return isAdmin() || (isEditor() && pid in admins().editores[request.auth.uid].get('proyectos', []));
+      }
+      // Project of the live state or a session ('principal' for data saved before projects existed).
+      function pidDe(data) {
+        let pid = data.get('proyectoId', null);
+        return pid == null ? 'principal' : pid;
       }
       function evento() {
         return get(/databases/$(database)/documents/simposio_leucemias_2026/evento).data;
@@ -39,19 +54,24 @@ service cloud.firestore {
       }
       // The project on screen (evento.proyectoId; 'principal' for data saved before projects existed).
       function proyectoActual() {
-        let pid = evento().get('proyectoId', null);
-        return pid == null ? 'principal' : pid;
+        return pidDe(evento());
       }
       // optionIds is written by the editor next to the slides: { slideId: [optionId, …] }
       function opcionValida(slideId, opcion) {
         return opcion in get(/databases/$(database)/documents/simposio_leucemias_2026/evento/proyectos/$(proyectoActual())).data.optionIds[slideId];
       }
 
-      // admins: each admin may read the list to know they are one; nobody writes it from the app.
-      // evento: everyone reads the live state; only admins drive it.
-      allow get: if doc in ['evento', 'presentacion'] || (doc == 'admins' && signedIn() && request.auth.uid in resource.data.uids);
+      // admins: each admin may read it to know their role; superadmins manage project access.
+      // evento: everyone reads the live state; superadmins drive it, and project admins while it shows (and
+      // stays on) one of their projects — they cannot take over another project's live session.
+      allow get: if doc in ['evento', 'presentacion']
+        || (doc == 'admins' && signedIn()
+            && (request.auth.uid in resource.data.uids || request.auth.uid in resource.data.get('editores', {})));
       allow list: if false;
-      allow write: if doc in ['evento', 'presentacion'] && isAdmin();
+      allow write: if (doc in ['evento', 'presentacion', 'admins'] && isAdmin())
+        || (doc == 'evento' && isEditor()
+            && puedeProyecto(pidDe(request.resource.data))
+            && (resource == null || resource.data.get('status', '') != 'live' || puedeProyecto(pidDe(resource.data))));
 
       match /asistentes/{cedula} {
         function valido(d) {
@@ -69,8 +89,9 @@ service cloud.firestore {
           && valido(request.resource.data) && request.resource.data.createdAt == request.time;
         allow update: if signedIn() && doc == 'evento'
           && valido(request.resource.data) && request.resource.data.createdAt == resource.data.createdAt;
-        allow get: if isAdmin() || (signedIn() && resource != null && resource.data.uid == request.auth.uid);
-        allow list, delete: if isAdmin();
+        allow get: if isAdmin() || isEditor() || (signedIn() && resource != null && resource.data.uid == request.auth.uid);
+        allow list: if isAdmin() || isEditor();
+        allow delete: if isAdmin();
       }
 
       match /dispositivos/{uid} {
@@ -85,11 +106,18 @@ service cloud.firestore {
       // Projects: anyone reads one (phones show the live project's slides); only admins list or change them.
       match /proyectos/{pid} {
         allow get: if doc == 'evento';
-        allow list, write: if doc == 'evento' && isAdmin();
+        allow list, create, delete: if doc == 'evento' && isAdmin();
+        allow update: if doc == 'evento' && puedeProyecto(pid);
       }
 
       match /sesiones/{sid} {
-        allow read, write: if doc == 'evento' && isAdmin();
+        allow read: if doc == 'evento' && puedeProyecto(pidDe(resource.data));
+        allow create: if doc == 'evento' && puedeProyecto(pidDe(request.resource.data));
+        allow update: if doc == 'evento' && puedeProyecto(pidDe(resource.data)) && puedeProyecto(pidDe(request.resource.data));
+        allow delete: if doc == 'evento' && isAdmin();
+        function sesionPid() {
+          return pidDe(get(/databases/$(database)/documents/simposio_leucemias_2026/evento/sesiones/$(sid)).data);
+        }
 
         match /votos/{votoId} {
           // One vote per person and question, as themselves, only while that question is on screen.
@@ -104,11 +132,11 @@ service cloud.firestore {
             && evento().slideId == request.resource.data.slideId
             && opcionValida(request.resource.data.slideId, request.resource.data.opcion);
           // The holder of the registration reads its own vote (or learns there is none yet).
-          allow get: if isAdmin() || (signedIn() && (
+          allow get: if puedeProyecto(sesionPid()) || (signedIn() && (
             resource == null
             || resource.data.uid == request.auth.uid
             || get(asistente(resource.data.cedula)).data.uid == request.auth.uid));
-          allow list: if isAdmin();
+          allow list: if puedeProyecto(sesionPid());
           allow update, delete: if false;
         }
       }

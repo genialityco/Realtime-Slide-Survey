@@ -4,6 +4,8 @@ import { plural } from '../letter.js';
 import { joinUrl } from '../local.js';
 import { qrModeOf } from '../data/evento.js';
 import { currentSlide, useEvento, usePublishResults, useSlideKeys } from '../useAdminSession.js';
+import { useAdmin } from '../components/AdminGate.jsx';
+import { proyectoDe } from '../data/proyectos.js';
 
 /**
  * Projector view: only the current slide, the QR (large on the right, small in the top-right corner or hidden) and the results
@@ -11,11 +13,14 @@ import { currentSlide, useEvento, usePublishResults, useSlideKeys } from '../use
  * change slides here. Double click toggles fullscreen.
  */
 export default function Screen() {
+  const { puede } = useAdmin();
   const { state, error, run } = useEvento();
-  usePublishResults(state, run);
-  useSlideKeys(state, run);
+  const allowed = state && puede(proyectoDe(state.evento));
+  usePublishResults(allowed ? state : null, run);
+  useSlideKeys(allowed ? state : null, run);
 
   if (!state) return <main className="screen screen--message">{error || 'Conectando…'}</main>;
+  if (!allowed) return <main className="screen screen--message">La proyección muestra un proyecto al que no tienes acceso.</main>;
 
   const { evento } = state;
   const live = evento.status === 'live';

@@ -6,9 +6,11 @@ import {
   getDoc,
   getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { ROOT } from '../simposio.js';
@@ -21,15 +23,6 @@ const sesionRef = (db, sid) => doc(db, ROOT, 'evento', 'sesiones', sid);
 const sesionesCol = (db) => collection(db, ROOT, 'evento', 'sesiones');
 const votosCol = (db, sid) => collection(db, ROOT, 'evento', 'sesiones', sid, 'votos');
 const asistentesCol = (db) => collection(db, ROOT, 'evento', 'asistentes');
-
-export async function isAdmin(db, uid) {
-  try {
-    const snap = await getDoc(adminsRef(db));
-    return snap.exists() && (snap.data().uids ?? []).includes(uid);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Starts a new run (e.g. "Ensayo", "Día 1") of project `pid`. Votes are stored per session, so runs never
@@ -124,8 +117,9 @@ export async function endSession(db, evento) {
 }
 
 /** Saved sessions of one project, newest first, with their vote counts. */
-export async function listSessions(db, pid) {
-  const snap = await getDocs(sesionesCol(db));
+export async function listSessions(db, pid, { superadmin = true } = {}) {
+  // Superadmins scan everything (old sessions have no proyectoId); project admins may only query their project.
+  const snap = await getDocs(superadmin ? sesionesCol(db) : query(sesionesCol(db), where('proyectoId', '==', pid)));
   const docs = snap.docs.filter((d) => proyectoDeSesion(d.data()) === pid);
   const sessions = await Promise.all(
     docs.map(async (d) => ({
@@ -155,6 +149,9 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
   let slidesPid = null;
   let slidesUnsub = null;
 
+  // A project admin cannot read another project's votes: that view simply stays empty.
+  const quiet = (e) => (e?.code === 'permission-denied' ? emit() : onError(e));
+
   const emit = () => {
     if (!evento || !slides) return;
     const sid = evento.sessionId;
@@ -183,7 +180,7 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
                 votes = s.docs.map((d) => d.data());
                 emit();
               },
-              onError,
+              quiet,
             )
           : null;
       }
@@ -214,7 +211,7 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
       attendeeCount = s.size;
       emit();
     },
-    onError,
+    quiet,
   );
 
   return () => {

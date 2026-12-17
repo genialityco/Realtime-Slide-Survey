@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { DEFAULT_SLIDES, POLL_STYLE, ROOT } from '../simposio.js';
 import { AppError, normalizeSlides, randomId } from './model.js';
+import { quitarProyecto } from './roles.js';
 
 /** Project of sessions and live state saved before projects existed. */
 export const LEGACY_ID = 'principal';
@@ -61,6 +62,31 @@ export function subscribeProyectos(db, onChange, onError = console.error) {
       ),
     onError,
   );
+}
+
+/**
+ * Projects `rol` can open: every project for superadmins, otherwise one listener per assigned project
+ * (project admins cannot list the collection).
+ */
+export function subscribeProyectosDe(db, rol, onChange, onError = console.error) {
+  if (rol?.superadmin) return subscribeProyectos(db, onChange, onError);
+  const ids = rol?.proyectos ?? [];
+  const byId = {};
+  const emit = () => {
+    if (ids.every((id) => id in byId)) onChange(ids.map((id) => byId[id]).filter(Boolean));
+  };
+  emit();
+  const unsubs = ids.map((id) =>
+    onSnapshot(
+      proyectoRef(db, id),
+      (snap) => {
+        byId[id] = snap.exists() ? { id, ...snap.data() } : null;
+        emit();
+      },
+      onError,
+    ),
+  );
+  return () => unsubs.forEach((u) => u());
 }
 
 /**
@@ -139,6 +165,7 @@ export async function deleteProyecto(db, pid, evento) {
     throw new AppError('Este proyecto está en vivo: finaliza la sesión antes de eliminarlo.');
   }
   await deleteDoc(proyectoRef(db, pid));
+  await quitarProyecto(db, pid);
   if (proyectoDe(evento) === pid && evento) await updateDoc(eventoRef(db), { proyectoId: null });
 }
 

@@ -17,6 +17,20 @@ nada. El enlace y el QR del público son siempre los mismos y muestran el proyec
   (`simposio_leucemias_2026/presentacion`) se convierte en el proyecto «Presentación principal» (id `principal`),
   con todas las sesiones anteriores. El documento original no se borra.
 
+### Usuarios y roles
+
+- **Superadministrador**: ve y edita todos los proyectos, los crea, duplica, renombra y elimina, y en `/admin`
+  («Accesos») elige qué proyectos ve cada administrador de proyecto.
+- **Administrador de proyecto**: solo ve, edita y presenta sus proyectos (y sus sesiones y CSV). No puede
+  iniciar una sesión mientras otro proyecto al que no tiene acceso está en vivo.
+- Cuentas (Firebase Auth, correo y contraseña):
+
+```bash
+node scripts/usuarios.mjs crear correo@x.com 'clave' --super
+node scripts/usuarios.mjs crear correo@x.com 'clave' --proyectos premios-geniality,otro
+node scripts/usuarios.mjs listar
+```
+
 ### Editor (/admin/p/{id}/editor)
 
 - Textos: título superior, caso/texto, pregunta. Opciones: 2 a 10, agregar, quitar, reordenar.
@@ -56,7 +70,7 @@ Corre sobre **Firebase**, proyecto `lenovo-experiences`, y todo vive en una sola
 
 ```
 simposio_leucemias_2026/
-  admins                        { uids: [...] }        quién administra
+  admins                        { uids: [...], editores: { uid: { email, proyectos } } }   quién administra qué
   presentacion                  presentación única anterior a los proyectos (se conserva; ya no se usa)
   evento                        estado en vivo: proyectoId, sessionId, slideId, qrMode, resultsVisible, results
   evento/proyectos/{id}         { nombre, slides, optionIds, imagenes }   un proyecto (diapositivas editables)
@@ -88,7 +102,7 @@ No se despliega automáticamente: `firebase.json` no incluye Firestore.
 ```bash
 npm install
 npm run dev     # emuladores + Vite: http://localhost:5173 (público) y /admin (admin@example.com / admin123)
-npm test        # 20 pruebas: flujo con reglas abiertas (como producción) y con las reglas protegidas
+npm test        # 21 pruebas: flujo con reglas abiertas (como producción) y con las reglas protegidas
 ```
 
 ## Despliegue
@@ -100,7 +114,8 @@ npx firebase login
 npm run deploy  # build + hosting:simposio (sitio simposio-leucemias; no toca el sitio ni las reglas de Lenovo)
 ```
 
-Admins: usuario de Firebase Auth (correo/contraseña) cuyo UID esté en `simposio_leucemias_2026/admins.uids`.
+Admins: usuario de Firebase Auth (correo/contraseña) cuyo UID esté en `simposio_leucemias_2026/admins.uids`
+(superadministradores) o en `admins.editores.{uid}.proyectos` (administradores de proyecto). Ver «Usuarios y roles».
 
 ## Durante el evento
 
