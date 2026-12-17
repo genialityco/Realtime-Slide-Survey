@@ -27,6 +27,24 @@ export function validImageUrl(url) {
   return /^(\/|https?:\/\/)[\w\-./:%?=&~+@,!]*$/.test(s) || /^data:image\/(png|jpe?g|webp|gif);base64,[\w+/=]+$/.test(s);
 }
 
+/** Text boxes that can have their own colour and size; all options of a poll share 'options'. */
+export const TEXT_BOXES = ['title', 'body', 'question', 'options'];
+export const TEXT_SIZE = { min: 0.4, max: 3 };
+
+/** Per-box overrides { title: { color, size }, … }; boxes without overrides are left out. */
+function textStyles(texts = {}) {
+  const out = {};
+  for (const box of TEXT_BOXES) {
+    const t = texts?.[box];
+    if (!t) continue;
+    const entry = {};
+    if (t.color && /^#[0-9a-f]{3,8}$/i.test(String(t.color))) entry.color = String(t.color);
+    if (t.size !== undefined && t.size !== null && Number(t.size) !== 1) entry.size = clamp(t.size, TEXT_SIZE.min, TEXT_SIZE.max, 1);
+    if (Object.keys(entry).length) out[box] = entry;
+  }
+  return out;
+}
+
 function slideStyle(style = {}) {
   const image = String(style.backgroundImage ?? '').trim();
   if (image && !validImageUrl(image)) throw new AppError('La imagen de fondo no es válida');
@@ -40,7 +58,15 @@ function slideStyle(style = {}) {
     contentTop: clamp(style.contentTop, 0, 50, 0),
     textScale: clamp(style.textScale, 0.6, 1.6, 1),
     textAlign: ALIGNS.includes(style.textAlign) ? style.textAlign : 'left',
+    texts: textStyles(style.texts),
   };
+}
+
+/** Photo of a poll option (URL string), or null. */
+function optionImage(url) {
+  if (!url) return null;
+  if (!validImageUrl(url)) throw new AppError('La foto de una opción no es válida');
+  return String(url).trim();
 }
 
 function slideImage(image) {
@@ -68,16 +94,16 @@ export function normalizeSlides(slides) {
     const options =
       type === 'poll'
         ? (s.options ?? [])
-            .map((o) => ({ id: o.id, text: String(o.text ?? '').trim() }))
-            .filter((o) => o.text)
+            .map((o) => ({ id: o.id, text: String(o.text ?? '').trim(), image: optionImage(o.image) }))
+            .filter((o) => o.text || o.image) // an option may be just a photo
             .map((o) => {
               const oid = typeof o.id === 'string' && /^[\w-]{1,20}$/.test(o.id) && !optionIds.has(o.id) ? o.id : randomId(6);
               optionIds.add(oid);
-              return { id: oid, text: o.text };
+              return o.image ? { id: oid, text: o.text, image: o.image } : { id: oid, text: o.text };
             })
         : [];
     if (type === 'poll' && options.length < MIN_OPTIONS) {
-      throw new AppError(`La diapositiva ${i + 1} necesita al menos ${MIN_OPTIONS} opciones con texto`);
+      throw new AppError(`La diapositiva ${i + 1} necesita al menos ${MIN_OPTIONS} opciones con texto o foto`);
     }
     if (options.length > MAX_OPTIONS) throw new AppError(`La diapositiva ${i + 1} tiene más de ${MAX_OPTIONS} opciones`);
     return {

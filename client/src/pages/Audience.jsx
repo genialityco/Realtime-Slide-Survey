@@ -105,7 +105,9 @@ function Live({ uid }) {
   const yourAnswer =
     myIndex >= 0 ? (
       <p className="voted">
-        ✓ Tu respuesta: <b>{letter(myIndex)}.</b> <Rich text={slide.options[myIndex].text} />
+        ✓ Tu respuesta: <b>{letter(myIndex)}.</b>{' '}
+        {slide.options[myIndex].image && <img className="option-thumb" src={slide.options[myIndex].image} alt="" />}{' '}
+        <Rich text={slide.options[myIndex].text} />
       </p>
     ) : null;
   const buttons = (
@@ -113,6 +115,7 @@ function Live({ uid }) {
       {slide.options.map((o, i) => (
         <button key={o.id} disabled={sending || !state.myVoteLoaded} onClick={() => choose(o.id)}>
           <span className="letter">{letter(i)}</span>
+          {o.image && <img className="vote-photo" src={o.image} alt="" />}
           <span>
             <Rich text={o.text} />
           </span>

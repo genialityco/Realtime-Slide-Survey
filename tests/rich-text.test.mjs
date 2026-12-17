@@ -21,3 +21,21 @@ test('stripRich removes markers (also nested) and leaves lone symbols alone', ()
   assert.equal(stripRich('==**alto** riesgo=='), 'alto riesgo');
   assert.equal(stripRich('p<0.05* y 2 * 3 = 6'), 'p<0.05* y 2 * 3 = 6');
 });
+
+import { normalizeSlides } from '../client/src/data/model.js';
+
+test('poll options may carry a photo (or be only a photo); text boxes keep their own colour and size', () => {
+  const [s] = normalizeSlides([
+    {
+      type: 'poll',
+      question: '¿Quién?',
+      options: [{ text: 'Juan C', image: '/media/1.jpg' }, { text: '', image: 'https://x.co/a.png' }, { text: '', image: '' }],
+      style: { texts: { question: { color: '#e11d48', size: 1.4 }, options: { size: 1 }, nope: { color: '#000' } } },
+    },
+  ]);
+  assert.equal(s.options.length, 2); // the empty one is dropped
+  assert.equal(s.options[0].image, '/media/1.jpg');
+  assert.equal(s.options[1].text, '');
+  assert.deepEqual(s.style.texts, { question: { color: '#e11d48', size: 1.4 } }); // size 1 and unknown boxes dropped
+  assert.throws(() => normalizeSlides([{ type: 'poll', question: 'x', options: [{ text: 'a', image: 'javascript:alert(1)' }, { text: 'b' }] }]), /foto/);
+});

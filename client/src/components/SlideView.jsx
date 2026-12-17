@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import PollChart from './PollChart.jsx';
 import { letter } from '../letter.js';
 import { Rich } from '../rich.jsx';
@@ -8,17 +8,44 @@ import { Rich } from '../rich.jsx';
  * - variant "stage": fixed 16:9 canvas whose text scales with its width (projector, editor, presenter).
  * - variant "mobile": full-width, auto height (audience phones).
  * For polls, pass `results` to show the chart instead of the options (or `renderOptions` to make them interactive).
+ * `editor` (slide editor only) makes every text box editable in place:
+ *   { selected: 'title' | 'body' | 'question' | 'option:2' | null, select(field), change(field, text), format(marker) }
  */
-export default function SlideView({ slide, results, renderOptions, variant = 'stage', footer, hideBody = false }) {
+export default function SlideView({ slide, results, renderOptions, variant = 'stage', footer, hideBody = false, editor }) {
   const rootRef = useRef(null);
   const contentRef = useRef(null);
   useAutoFit(variant === 'stage', rootRef, contentRef, [slide, results, footer, hideBody]);
   const style = slide.style || {};
   const contentTop = Number(style.contentTop) || 0;
   const picture = slide.image?.url ? slide.image : null;
-  const hasText = Boolean(slide.title || slide.question || slide.body || slide.type === 'poll');
+  const hasText = Boolean(editor || slide.title || slide.question || slide.body || slide.type === 'poll');
   const hasContent = hasText || picture;
-  const showBody = slide.body && !hideBody && !(variant === 'stage' && results && slide.type === 'poll');
+  const showBody = (slide.body || editor) && !hideBody && !(variant === 'stage' && results && slide.type === 'poll');
+  const texts = style.texts || {};
+  // Options with photos are laid out as cards (photo above, letter and text below).
+  const photos = slide.type === 'poll' && slide.options.some((o) => o.image);
+  // Own colour / size of a text box (size multiplies the slide's text size through --el).
+  const boxStyle = (box) => (texts[box] ? { color: texts[box].color, '--el': texts[box].size } : undefined);
+  /** A text box: plain rich text, or (in the editor) a click-to-edit box. */
+  const box = (Tag, className, field, styleBox, text, { placeholder, multiline = false } = {}) => {
+    const selected = editor?.selected === field;
+    return (
+      <Tag
+        className={`${className} ${editor ? 'editable' : ''} ${selected ? 'is-editing' : ''}`}
+        style={boxStyle(styleBox)}
+        data-field={field}
+        onClick={editor && !selected ? (e) => (e.stopPropagation(), editor.select(field)) : undefined}
+      >
+        {selected ? (
+          <InlineEdit value={text} multiline={multiline} editor={editor} field={field} />
+        ) : text ? (
+          <Rich text={text} />
+        ) : editor ? (
+          <span className="editable__placeholder">{placeholder}</span>
+        ) : null}
+      </Tag>
+    );
+  };
   const image = style.backgroundImage ? `url("${style.backgroundImage}")` : undefined;
   // On phones only the header band of the image is shown; text flows below it on the plain colour.
   const banner = variant === 'mobile' && hasContent && image && contentTop > 0;
@@ -44,36 +71,49 @@ export default function SlideView({ slide, results, renderOptions, variant = 'st
       {hasContent && (
         <div className="slide__content" ref={contentRef}>
           <div className={`slide__layout ${position ? `slide__layout--${position}` : ''}`}>
-            {picture && <img className="slide__picture" src={picture.url} alt="" />}
+            {picture && (
+              <img
+                className={`slide__picture ${editor ? 'editable' : ''} ${editor?.selected === 'picture' ? 'is-editing' : ''}`}
+                data-field="picture"
+                src={picture.url}
+                alt=""
+                onClick={editor ? (e) => (e.stopPropagation(), editor.select('picture')) : undefined}
+              />
+            )}
             {hasText && (
               <div className="slide__text">
-                {slide.title && (
-                  <div className="slide__kicker">
-                    <Rich text={slide.title} />
-                  </div>
-                )}
-                {showBody && (
-                  <p className="slide__body">
-                    <Rich text={slide.body} />
-                  </p>
-                )}
-                {slide.question && (
-                  <h2 className="slide__question">
-                    <Rich text={slide.question} />
-                  </h2>
-                )}
+                {(slide.title || editor) &&
+                  box('div', 'slide__kicker', 'title', 'title', slide.title, { placeholder: 'Título superior (opcional)' })}
+                {showBody &&
+                  box('p', 'slide__body', 'body', 'body', slide.body, {
+                    placeholder: slide.type === 'poll' ? 'Caso / texto (opcional)' : 'Texto (opcional)',
+                    multiline: true,
+                  })}
+                {(slide.question || editor) &&
+                  box('h2', 'slide__question', 'question', 'question', slide.question, {
+                    placeholder: slide.type === 'poll' ? 'Escribe la pregunta' : 'Título principal',
+                  })}
                 {slide.type === 'poll' &&
                   (results ? (
                     <PollChart results={results} chartType={style.chartType} />
                   ) : renderOptions ? (
                     renderOptions(slide.options)
                   ) : (
-                    <ol className="slide__options">
+                    <ol
+                      className={`slide__options ${photos ? 'slide__options--photos' : ''}`}
+                      style={{ ...boxStyle('options'), '--option-count': slide.options.length }}
+                    >
                       {slide.options.map((o, i) => (
                         <li key={o.id ?? i}>
-                          <span className="letter">{letter(i)}</span>
-                          <span>
-                            <Rich text={o.text} />
+                          {photos &&
+                            (o.image ? (
+                              <img className="option-photo" src={o.image} alt="" />
+                            ) : (
+                              <span className="option-photo option-photo--empty" />
+                            ))}
+                          <span className="option-line">
+                            <span className="letter">{letter(i)}</span>
+                            {box('span', 'slide__option-text', `option:${i}`, null, o.text, { placeholder: 'Opción' })}
                           </span>
                         </li>
                       ))}
@@ -86,6 +126,42 @@ export default function SlideView({ slide, results, renderOptions, variant = 'st
         </div>
       )}
     </div>
+  );
+}
+
+/** In-place text editing: an auto-growing textarea that looks like the slide text it replaces. */
+function InlineEdit({ value, multiline, editor, field }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  });
+  useEffect(() => {
+    const el = ref.current;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') return editor.select(null);
+    if (e.key === 'Enter' && !multiline) return e.preventDefault();
+    const shortcut = (e.ctrlKey || e.metaKey) && { b: '**', i: '*' }[e.key.toLowerCase()];
+    if (shortcut) {
+      e.preventDefault();
+      editor.format(shortcut);
+    }
+  };
+  return (
+    <textarea
+      ref={ref}
+      className="inline-edit"
+      rows={1}
+      value={value}
+      spellCheck
+      onChange={(e) => editor.change(field, e.target.value)}
+      onKeyDown={onKeyDown}
+      onClick={(e) => e.stopPropagation()}
+    />
   );
 }
 

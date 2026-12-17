@@ -33,6 +33,12 @@ node scripts/usuarios.mjs listar
 
 ### Editor (/admin/p/{id}/editor)
 
+- **Edición directa sobre el lienzo** (vista «Proyección»): clic en cualquier texto para escribir ahí mismo; la
+  barra flotante tiene negrita, cursiva, resaltado, **color y tamaño de ese cuadro** (título, texto, pregunta u
+  opciones) y ↺ para volver al diseño. Clic en la imagen: posición, tamaño, cambiar o quitar. Atajos: Ctrl+B / Ctrl+I,
+  Esc para salir.
+- **Foto por opción**: 🖼 en la barra de la opción o en su fila del formulario. Las opciones con foto se proyectan como
+  tarjetas, salen en los botones del celular y junto a cada barra de resultados. Una opción puede ser solo foto.
 - Textos: título superior, caso/texto, pregunta. Opciones: 2 a 10, agregar, quitar, reordenar.
 - Formato: **negrita**, *cursiva* y ==resaltado== (botones B / I / Resaltar sobre el texto seleccionado; se guardan
   con esas marcas) y alineación izquierda, centrado, derecha o justificado por diapositiva.

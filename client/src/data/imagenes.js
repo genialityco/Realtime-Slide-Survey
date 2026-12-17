@@ -7,10 +7,10 @@ import { AppError, randomId } from './model.js';
 const MAX_SIDE = 1920;
 const MAX_BYTES = 15 * 1024 * 1024;
 
-/** Downscales to at most 1920 px and re-encodes (JPEG, or PNG when it has transparency). */
-async function resize(file) {
+/** Downscales to at most `maxSide` (1920 px by default) and re-encodes (JPEG, or PNG when it has transparency). */
+async function resize(file, maxSide = MAX_SIDE) {
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
@@ -28,11 +28,14 @@ const toDataUrl = (blob) =>
     reader.readAsDataURL(blob);
   });
 
-/** Uploads an image and returns { url, name }. Without Storage (local emulators) it is embedded instead. */
-export async function uploadImage(file) {
+/**
+ * Uploads an image and returns { url, name }. Without Storage (local emulators) it is embedded instead.
+ * `maxSide`: smaller for option photos (cards and phone buttons), which keeps them light.
+ */
+export async function uploadImage(file, { maxSide = MAX_SIDE } = {}) {
   if (!file?.type?.startsWith('image/')) throw new AppError('El archivo debe ser una imagen (JPG, PNG, WEBP…)');
   if (file.size > MAX_BYTES) throw new AppError('La imagen supera 15 MB');
-  const { blob, type } = await resize(file);
+  const { blob, type } = await resize(file, maxSide);
   const name = file.name.replace(/\.[^.]+$/, '') || 'imagen';
   if (!storage) return { url: await toDataUrl(blob), name };
   const ext = type === 'image/png' ? 'png' : 'jpg';

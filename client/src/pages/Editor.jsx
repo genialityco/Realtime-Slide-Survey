@@ -9,6 +9,7 @@ import { uploadImage } from '../data/imagenes.js';
 import { MAX_OPTIONS, MIN_OPTIONS, normalizeSlides, randomId, validImageUrl } from '../data/model.js';
 import { BACKGROUNDS, CHART_TYPES, IMAGE_POSITIONS, POLL_STYLE, TEXT_ALIGNS } from '../simposio.js';
 import SlideView from '../components/SlideView.jsx';
+import TextToolbar, { FloatingBar } from '../components/TextToolbar.jsx';
 import { letter } from '../letter.js';
 import { FORMATS, stripRich, toggleFormat } from '../rich-text.js';
 
@@ -41,6 +42,15 @@ export default function Editor() {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const loaded = useRef(false);
+  const previewRef = useRef(null);
+  // Text box being edited on the canvas: 'title' | 'body' | 'question' | 'option:<i>' | null.
+  const [editing, setEditing] = useState(null);
+  useEffect(() => setEditing(null), [selected, preview]);
+  useEffect(() => {
+    const away = (e) => !e.target.closest?.('.editable, .float-toolbar') && setEditing(null);
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, []);
 
   useEffect(
     () =>
@@ -90,6 +100,48 @@ export default function Editor() {
   const updateSlideWith = (fn) => setSlides((all) => all.map((s, i) => (i === index ? fn(s) : s)));
   const updateSlide = (patch) => updateSlideWith((s) => ({ ...s, ...patch }));
   const updateStyle = (patch) => updateSlide({ style: { ...slide.style, ...patch } });
+
+  // ── In-place editing on the canvas ──
+  const setOptionText = (i, text) =>
+    updateSlideWith((s) => ({ ...s, options: s.options.map((o, j) => (j === i ? { ...o, text } : o)) }));
+  const optionIndex = (field) => (field?.startsWith('option:') ? Number(field.slice(7)) : -1);
+  const changeText = (field, value) =>
+    optionIndex(field) >= 0 ? setOptionText(optionIndex(field), value) : updateSlideWith((s) => ({ ...s, [field]: value }));
+  const formatText = (marker) => {
+    const el = previewRef.current?.querySelector('.inline-edit');
+    if (!el || !editing) return;
+    const next = toggleFormat(el.value, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, marker);
+    changeText(editing, next.value);
+    requestAnimationFrame(() => {
+      const t = previewRef.current?.querySelector('.inline-edit');
+      t?.focus();
+      t?.setSelectionRange(next.start, next.end);
+    });
+  };
+  const textBox = optionIndex(editing) >= 0 ? 'options' : editing;
+  // Embedded images (local emulators, no Storage) are not repeated in the gallery: documents are limited to 1 MB.
+  const addToGallery = (img) =>
+    !img.url.startsWith('data:') && setImagenes((list) => (list.some((x) => x.url === img.url) ? list : [...list, img]));
+  const setOptionImage = (i, image) =>
+    updateSlideWith((s) => ({ ...s, options: s.options.map((o, j) => (j === i ? { ...o, image } : o)) }));
+  const setPicture = (patch) => updateSlideWith((s) => ({ ...s, image: patch && { ...s.image, ...patch } }));
+  const addPicture = (img) => {
+    addToGallery(img);
+    updateSlideWith((s) => ({ ...s, image: { url: img.url, position: 'right', size: 35 } }));
+    requestAnimationFrame(() => setEditing('picture'));
+  };
+  const editingOption = optionIndex(editing) >= 0 ? slide.options[optionIndex(editing)] : null;
+  const setTextStyle = (box, patch) =>
+    updateSlideWith((s) => {
+      const texts = { ...(s.style.texts ?? {}) };
+      if (patch) texts[box] = { ...texts[box], ...patch };
+      else delete texts[box];
+      const { texts: _old, ...style } = s.style;
+      return { ...s, style: Object.keys(texts).length ? { ...style, texts } : style };
+    });
+  const canvasEditor =
+    preview === 'stage' ? { selected: editing, select: setEditing, change: changeText, format: formatText } : null;
+  const anchor = editing ? previewRef.current?.querySelector(`[data-field="${editing}"]`) : null;
   const move = (from, to) => {
     if (to < 0 || to >= slides.length) return;
     const next = [...slides];
@@ -200,7 +252,17 @@ export default function Editor() {
             </button>
           </div>
 
-          <div className={`editor-preview editor-preview--${preview}`}>
+          {preview === 'stage' && (
+            <div className="row canvas-hint">
+              <span className="muted small">
+                Haz clic en un texto o una imagen de la diapositiva para editarlo ahí mismo: la barra que aparece cambia
+                formato, color, tamaño y fotos.
+              </span>
+              <span className="spacer" />
+              {!slide.image && <UploadButton label="🖼 Agregar imagen" onUploaded={addPicture} setError={setError} />}
+            </div>
+          )}
+          <div className={`editor-preview editor-preview--${preview}`} ref={previewRef}>
             {preview === 'mobile' ? (
               <div className="phone-frame">
                 <SlideView variant="mobile" slide={slide} />
@@ -209,9 +271,96 @@ export default function Editor() {
               <SlideView
                 slide={slide}
                 results={preview === 'results' && slide.type === 'poll' ? sampleResults(slide) : null}
+                editor={canvasEditor}
               />
             )}
           </div>
+
+          {canvasEditor && editing && (
+            <TextToolbar
+              key={editing}
+              anchor={anchor}
+              box={textBox}
+              label={optionIndex(editing) >= 0 ? `Opción ${letter(optionIndex(editing))} · estilo de todas` : undefined}
+              value={slide.style.texts?.[textBox]}
+              defaultColor={textBox === 'title' ? slide.style.accent : slide.style.textColor}
+              onFormat={formatText}
+              onStyle={(patch) => setTextStyle(textBox, patch)}
+              onReset={() => setTextStyle(textBox, null)}
+              extra={
+                editingOption && (
+                  <>
+                    <UploadButton
+                      label={editingOption.image ? '🖼 Cambiar foto' : '🖼 Foto'}
+                      maxSide={640}
+                      onUploaded={(img) => (addToGallery(img), setOptionImage(optionIndex(editing), img.url))}
+                      setError={setError}
+                    />
+                    {imagenes.length > 0 && (
+                      <select
+                        value=""
+                        title="Usar una imagen ya subida"
+                        onChange={(e) => e.target.value && setOptionImage(optionIndex(editing), e.target.value)}
+                      >
+                        <option value="">Galería…</option>
+                        {imagenes.map((img) => (
+                          <option key={img.url} value={img.url}>
+                            {img.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {editingOption.image && (
+                      <button title="Quitar la foto de esta opción" onClick={() => setOptionImage(optionIndex(editing), null)}>
+                        Quitar foto
+                      </button>
+                    )}
+                  </>
+                )
+              }
+              onDelete={
+                optionIndex(editing) >= 0 && slide.options.length > MIN_OPTIONS
+                  ? () => {
+                      const i = optionIndex(editing);
+                      setEditing(null);
+                      updateSlideWith((s) => ({ ...s, options: s.options.filter((_, j) => j !== i) }));
+                    }
+                  : undefined
+              }
+            />
+          )}
+
+          {canvasEditor && editing === 'picture' && slide.image && (
+            <FloatingBar anchor={anchor}>
+              <span className="float-toolbar__label">Imagen</span>
+              {IMAGE_POSITIONS.map((p) => (
+                <button
+                  key={p.id}
+                  className={slide.image.position === p.id ? 'primary' : ''}
+                  onClick={() => setPicture({ position: p.id })}
+                >
+                  {p.label}
+                </button>
+              ))}
+              <span className="float-toolbar__sep" />
+              <button title="Más pequeña" disabled={slide.image.size <= 15} onClick={() => setPicture({ size: Math.max(15, slide.image.size - 5) })}>
+                −
+              </button>
+              <span className="float-toolbar__size">{slide.image.size}%</span>
+              <button title="Más grande" disabled={slide.image.size >= 60} onClick={() => setPicture({ size: Math.min(60, slide.image.size + 5) })}>
+                +
+              </button>
+              <span className="float-toolbar__sep" />
+              <UploadButton
+                label="Cambiar…"
+                onUploaded={(img) => (addToGallery(img), setPicture({ url: img.url }))}
+                setError={setError}
+              />
+              <button className="danger" onClick={() => (setEditing(null), setPicture(null))}>
+                Quitar
+              </button>
+            </FloatingBar>
+          )}
 
           <SlideForm
             key={slide.id}
@@ -280,7 +429,7 @@ function SlideForm({ slide, imagenes, setImagenes, updateSlide, updateSlideWith,
   };
 
   const addToGallery = (img) =>
-    setImagenes((list) => (list.some((x) => x.url === img.url) ? list : [...list, img]));
+    !img.url.startsWith('data:') && setImagenes((list) => (list.some((x) => x.url === img.url) ? list : [...list, img]));
 
   return (
     <div className="editor-form">
@@ -356,6 +505,26 @@ function SlideForm({ slide, imagenes, setImagenes, updateSlide, updateSlideWith,
                 {letter(i)}
               </span>
               <input value={o.text} onChange={(e) => setOption(i, e.target.value)} {...track((v) => setOption(i, v))} />
+              {o.image ? (
+                <button
+                  className="option-photo-btn"
+                  title="Quitar la foto de esta opción"
+                  onClick={() => updateSlideWith((s) => ({ ...s, options: s.options.map((x, j) => (j === i ? { ...x, image: null } : x)) }))}
+                >
+                  <img src={o.image} alt="" />✕
+                </button>
+              ) : (
+                <UploadButton
+                  label="🖼"
+                  maxSide={640}
+                  title="Agregar una foto a esta opción"
+                  onUploaded={(img) => {
+                    addToGallery(img);
+                    updateSlideWith((s) => ({ ...s, options: s.options.map((x, j) => (j === i ? { ...x, image: img.url } : x)) }));
+                  }}
+                  setError={setError}
+                />
+              )}
               <button title="Subir" disabled={i === 0} onClick={() => moveOption(i, i - 1)}>
                 ↑
               </button>
@@ -378,7 +547,8 @@ function SlideForm({ slide, imagenes, setImagenes, updateSlide, updateSlideWith,
             + Agregar opción
           </button>
           <p className="muted small">
-            Entre {MIN_OPTIONS} y {MAX_OPTIONS} opciones; las letras se asignan por orden. Si cambias opciones durante una
+            Entre {MIN_OPTIONS} y {MAX_OPTIONS} opciones; las letras se asignan por orden. Con 🖼 cada opción puede llevar una
+            foto (se ve en la proyección, en los botones del celular y en los resultados). Si cambias opciones durante una
             sesión en curso, los votos de opciones eliminadas dejan de contarse.
           </p>
 
@@ -545,10 +715,10 @@ function Range({ label, value, min, max, unit, onChange }) {
   );
 }
 
-function UploadButton({ label, onUploaded, setError }) {
+function UploadButton({ label, title, onUploaded, setError, maxSide }) {
   const [busy, setBusy] = useState(false);
   return (
-    <label className={`button ${busy ? 'is-busy' : ''}`}>
+    <label className={`button ${busy ? 'is-busy' : ''}`} title={title}>
       {busy ? 'Subiendo…' : label}
       <input
         type="file"
@@ -562,7 +732,7 @@ function UploadButton({ label, onUploaded, setError }) {
           setError('');
           setBusy(true);
           try {
-            onUploaded(await uploadImage(file));
+            onUploaded(await uploadImage(file, { maxSide }));
           } catch (err) {
             setError(err.message);
           } finally {

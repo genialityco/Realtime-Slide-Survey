@@ -17,6 +17,7 @@ export default function PollChart({ results, chartType = 'bar' }) {
         <div key={o.id} className="chart__row">
           <span className="chart__label">
             <span className="letter">{letter(i)}</span>
+            {o.image && <img className="option-thumb" src={o.image} alt="" />}
             <span>
               <Rich text={o.text} />
             </span>
@@ -87,6 +88,7 @@ function RoundChart({ results, donut }) {
               {letter(i)}
             </span>
             <span className="chart__legend-text">
+              {o.image && <img className="option-thumb" src={o.image} alt="" />}
               <Rich text={o.text} />
             </span>
             <span className="chart__value">
