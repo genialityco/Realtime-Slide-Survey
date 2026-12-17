@@ -6,11 +6,23 @@ import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebas
 import { collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc, setLogLevel, updateDoc } from 'firebase/firestore';
 
 import { DEFAULT_SLIDES, ROOT } from '../client/src/simposio.js';
-import { ensurePresentacion, getPresentacion, presentacionRef, savePresentacion, subscribePresentacion } from '../client/src/data/presentacion.js';
+import {
+  LEGACY_ID as P,
+  createProyecto,
+  deleteProyecto,
+  duplicateProyecto,
+  ensureProyectos,
+  getProyecto,
+  proyectoRef,
+  saveProyecto,
+  selectProyecto,
+  subscribeProyecto,
+} from '../client/src/data/proyectos.js';
 import {
   endSession,
   eventoRef,
   goToSlide,
+  listSessions,
   publishResults,
   sessionReport,
   setResultsVisible,
@@ -43,7 +55,7 @@ beforeEach(async () => {
   await env.clearFirestore();
   await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), ROOT, 'admins'), { uids: ['admin-1'] }));
   admin = env.authenticatedContext('admin-1', { email: 'admin@x.co' }).firestore();
-  await ensurePresentacion(admin);
+  await ensureProyectos(admin);
   stranger = env.authenticatedContext('stranger').firestore();
   nobody = env.unauthenticatedContext().firestore();
 });
@@ -89,7 +101,7 @@ test('other collections of the project stay exactly as open as before', async ()
 });
 
 test('the symposium collection is locked down', async () => {
-  await startSession(admin, 'Ensayo');
+  await startSession(admin, P, 'Ensayo');
   for (const db of [nobody, stranger]) {
     await assertFails(setDoc(doc(db, ROOT, 'evento'), { status: 'live', slideId: 'p3-2' }));
     await assertFails(updateDoc(doc(db, ROOT, 'evento'), { resultsVisible: true }));
@@ -132,7 +144,7 @@ test('registration is validated by the rules and remembered for the phone', asyn
 });
 
 test('registering with the same cédula on another phone takes it over and keeps the votes', async () => {
-  const sid = await startSession(admin, 'Día 1');
+  const sid = await startSession(admin, P, 'Día 1');
   const phone1 = phone('ana-1');
   await phone1.register('123456');
   await go('p1-inicial');
@@ -154,7 +166,7 @@ test('registering with the same cédula on another phone takes it over and keeps
 // ── Voting follows the projected slide ─────────────────────────────────────
 
 test('votes only on the projected question, as yourself, with a valid option, once', async () => {
-  const sid = await startSession(admin, 'Día 1');
+  const sid = await startSession(admin, P, 'Día 1');
   const ana = phone('ana');
   const bob = phone('bob');
   await ana.register('111111');
@@ -187,7 +199,7 @@ test('votes only on the projected question, as yourself, with a valid option, on
 });
 
 test('initial vote and re-vote are independent; sessions never mix; attendees persist', async () => {
-  const s1 = await startSession(admin, 'Ensayo');
+  const s1 = await startSession(admin, P, 'Ensayo');
   const ana = phone('ana');
   await ana.register('111111');
   await go('p1-inicial');
@@ -196,7 +208,7 @@ test('initial vote and re-vote are independent; sessions never mix; attendees pe
   await ana.vote(s1, 'p1-revotacion', '111111', 'C');
   await endSession(admin, await evento());
 
-  const s2 = await startSession(admin, 'Día 1');
+  const s2 = await startSession(admin, P, 'Día 1');
   assert.notEqual(s1, s2);
   assert.ok(await myRegistration(ana.db, 'ana')); // no need to register again
   await go('p1-inicial');
@@ -215,7 +227,7 @@ test('initial vote and re-vote are independent; sessions never mix; attendees pe
 // ── Realtime sync ──────────────────────────────────────────────────────────
 
 test('phones follow the projector slide by slide; results only when shown', async () => {
-  const sid = await startSession(admin, 'Día 1');
+  const sid = await startSession(admin, P, 'Día 1');
   const ana = phone('ana');
   await ana.register('111111');
   const follow = (cb) => subscribe(ana.db, '111111', cb);
@@ -257,7 +269,7 @@ test('phones follow the projector slide by slide; results only when shown', asyn
 });
 
 test('published results follow new votes', async () => {
-  const sid = await startSession(admin, 'Día 1');
+  const sid = await startSession(admin, P, 'Día 1');
   const ana = phone('ana');
   const bob = phone('bob');
   await ana.register('111111');
@@ -276,7 +288,7 @@ test('published results follow new votes', async () => {
 // ── Export ─────────────────────────────────────────────────────────────────
 
 test('CSV exports: totals per question and each attendee answers', async () => {
-  const sid = await startSession(admin, 'Día 1');
+  const sid = await startSession(admin, P, 'Día 1');
   await phone('ana').register('111111', { nombre: 'Ana; "la doc"' });
   const bob = phone('bob');
   await bob.register('222222', { nombre: 'Bob Ruiz' });
@@ -300,7 +312,7 @@ test('with open rules (as deployed), the app still votes once and only on the pr
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore(); // no rules at all, like `allow read, write: if true`
     await setDoc(doc(db, ROOT, 'admins'), { uids: ['admin-1'] });
-    const sid = await startSession(db, 'Día 1');
+    const sid = await startSession(db, P, 'Día 1');
     const reg = await register(db, 'ana', { nombre: 'Ana Pérez', cedula: '111111', correo: 'ana@x.co', consentimiento: true });
     assert.deepEqual(await myRegistration(db, 'ana'), reg);
 
@@ -325,25 +337,25 @@ test('with open rules (as deployed), the app still votes once and only on the pr
 // ── Editor ─────────────────────────────────────────────────────────────────
 
 test('only admins can edit the presentation; everyone can read it', async () => {
-  const { slides } = await getPresentacion(nobody);
+  const { slides } = await getProyecto(nobody, P);
   assert.equal(slides.length, 7);
-  await assertFails(setDoc(presentacionRef(stranger), { slides: [] }));
-  await assertFails(setDoc(presentacionRef(nobody), { slides: [] }));
-  await assert.rejects(savePresentacion(admin, []), /al menos una diapositiva/);
+  await assertFails(setDoc(proyectoRef(stranger, P), { slides: [] }));
+  await assertFails(setDoc(proyectoRef(nobody, P), { slides: [] }));
+  await assert.rejects(saveProyecto(admin, P, []), /al menos una diapositiva/);
   const bad = structuredClone(slides);
   bad[1].options = [{ id: 'A', text: 'Solo una' }];
-  await assert.rejects(savePresentacion(admin, bad), /al menos 2 opciones/);
+  await assert.rejects(saveProyecto(admin, P, bad), /al menos 2 opciones/);
   bad[1].options = Array.from({ length: 11 }, (_, i) => ({ text: `O${i}` }));
-  await assert.rejects(savePresentacion(admin, bad), /más de 10/);
+  await assert.rejects(saveProyecto(admin, P, bad), /más de 10/);
 });
 
 test('edits (texts, options, chart, image, new slides) reach phones live and votes follow them', async () => {
-  const sid = await startSession(admin, 'Día 1');
+  const sid = await startSession(admin, P, 'Día 1');
   const ana = phone('ana');
   await ana.register('111111');
   const follow = (cb) => subscribe(ana.db, '111111', cb);
 
-  const { slides } = await getPresentacion(admin);
+  const { slides } = await getProyecto(admin, P);
   const edited = structuredClone(slides);
   edited[1].question = '¿Pregunta editada?';
   edited[1].options.push({ text: 'Opción nueva E' }); // new option gets an id on save
@@ -351,7 +363,7 @@ test('edits (texts, options, chart, image, new slides) reach phones live and vot
   edited[1].style.textScale = 1.3;
   edited[1].image = { url: '/media/1.jpg', position: 'left', size: 30 };
   edited.splice(2, 0, { type: 'poll', question: 'Diapositiva nueva', options: [{ text: 'Sí' }, { text: 'No' }], style: {} });
-  const clean = await savePresentacion(admin, edited, { evento: await evento() });
+  const clean = await saveProyecto(admin, P, edited, { evento: await evento() });
   assert.equal(clean.length, 8);
   const newOption = clean[1].options[4];
   assert.ok(newOption.id && newOption.text === 'Opción nueva E');
@@ -374,7 +386,7 @@ test('edits (texts, options, chart, image, new slides) reach phones live and vot
   const renamed = structuredClone(clean);
   renamed[2].question = 'Diapositiva nueva (corregida)';
   const live = waitFor(follow, (s) => s.slide?.question === 'Diapositiva nueva (corregida)');
-  await savePresentacion(admin, renamed, { evento: await evento() });
+  await saveProyecto(admin, P, renamed, { evento: await evento() });
   await live;
 
   const report = await sessionReport(admin, sid);
@@ -384,24 +396,107 @@ test('edits (texts, options, chart, image, new slides) reach phones live and vot
 });
 
 test('each session keeps the questions as they were asked', async () => {
-  const s1 = await startSession(admin, 'Día 1');
+  const s1 = await startSession(admin, P, 'Día 1');
   await endSession(admin, await evento());
-  const { slides } = await getPresentacion(admin);
+  const { slides } = await getProyecto(admin, P);
   const changed = structuredClone(slides);
   changed[1].question = 'Pregunta cambiada después';
-  await savePresentacion(admin, changed, { evento: await evento() });
+  await saveProyecto(admin, P, changed, { evento: await evento() });
   const report = await sessionReport(admin, s1);
   assert.equal(report.polls[0].question, '¿Cuál sería su conducta inicial en esta paciente?');
-  assert.equal((await sessionReport(admin, await startSession(admin, 'Día 2'))).polls[0].question, 'Pregunta cambiada después');
+  assert.equal((await sessionReport(admin, await startSession(admin, P, 'Día 2'))).polls[0].question, 'Pregunta cambiada después');
 });
 
 test('admin view follows presentation edits', async () => {
-  await startSession(admin, 'Día 1');
-  const { slides } = await getPresentacion(admin);
+  await startSession(admin, P, 'Día 1');
+  const { slides } = await getProyecto(admin, P);
   const fewer = slides.filter((s) => s.id !== 'p3-2');
   const seen = waitFor((cb) => subscribeAdmin(admin, cb), (s) => s.slides.length === 6 && s.polls.length === 5);
-  await savePresentacion(admin, fewer);
+  await saveProyecto(admin, P, fewer);
   await seen;
-  const p = await waitFor((cb) => subscribePresentacion(nobody, cb), (x) => x.saved);
+  const p = await waitFor((cb) => subscribeProyecto(nobody, P, cb), (x) => x.saved);
   assert.equal(p.slides.length, 6);
+});
+
+// ── Projects ───────────────────────────────────────────────────────────────
+
+const twoOptionPoll = (id, question) => ({
+  id,
+  type: 'poll',
+  question,
+  options: [{ id: 'si', text: 'Sí' }, { id: 'no', text: 'No' }],
+  style: {},
+});
+
+test('the old single presentation becomes the first project, untouched', async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, ROOT, 'admins'), { uids: ['admin-1'] });
+    await setDoc(doc(db, ROOT, 'presentacion'), { slides: [twoOptionPoll('vieja', '¿Antes?')], optionIds: { vieja: ['si', 'no'] } });
+    await setDoc(doc(db, ROOT, 'evento'), { status: 'ended', sessionId: 'old', slideId: 'vieja' }); // no proyectoId
+    await setDoc(doc(db, ROOT, 'evento', 'sesiones', 'old'), { label: 'Antes', status: 'ended', slides: [twoOptionPoll('vieja', '¿Antes?')] });
+  });
+  await ensureProyectos(admin);
+  await ensureProyectos(admin); // idempotent
+  const p = await getProyecto(admin, P);
+  assert.equal(p.nombre, 'Presentación principal');
+  assert.deepEqual(p.slides.map((s) => s.id), ['vieja']);
+  assert.equal((await getDocs(collection(admin, ROOT, 'evento', 'proyectos'))).size, 1);
+  assert.ok((await getDoc(doc(admin, ROOT, 'presentacion'))).exists()); // nothing deleted
+  assert.deepEqual((await listSessions(admin, P)).map((s) => s.id), ['old']); // old sessions belong to it
+  assert.equal((await sessionReport(admin, 'old')).session.proyectoId, P);
+});
+
+test('projects are independent: slides, live project, votes and sessions', async () => {
+  const otro = await createProyecto(admin, { nombre: 'Congreso 2027', slides: [twoOptionPoll('q1', '¿Otro proyecto?')] });
+  const s1 = await startSession(admin, P, 'Simposio');
+  await endSession(admin, await evento());
+
+  const s2 = await startSession(admin, otro, 'Congreso día 1');
+  const ana = phone('ana');
+  await ana.register('111111');
+  const seen = await waitFor((cb) => subscribe(ana.db, '111111', cb), (s) => s.slide?.id === 'q1' && s.myVoteLoaded);
+  assert.equal(seen.slide.question, '¿Otro proyecto?');
+  await assert.rejects(ana.vote(s2, 'q1', '111111', 'A')); // 'A' is an option of the other project, not this one
+  await ana.vote(s2, 'q1', '111111', 'si');
+
+  // Admin view and projector follow the live project.
+  const adminState = await waitFor((cb) => subscribeAdmin(admin, cb), (s) => s.polls[0]?.total === 1);
+  assert.equal(adminState.proyecto.nombre, 'Congreso 2027');
+  assert.deepEqual(adminState.slides.map((s) => s.id), ['q1']);
+
+  // Editing a project that is not live does not touch the live session.
+  const { slides } = await getProyecto(admin, P);
+  await saveProyecto(admin, P, slides.slice(0, 3), { evento: await evento() });
+  assert.equal((await sessionReport(admin, s2)).polls.length, 1);
+  assert.equal((await getProyecto(admin, otro)).slides.length, 1);
+
+  assert.deepEqual((await listSessions(admin, P)).map((s) => s.id), [s1]);
+  assert.deepEqual((await listSessions(admin, otro)).map((s) => s.id), [s2]);
+
+  // The live project cannot be deleted; a copy keeps the slides but no sessions.
+  await assert.rejects(deleteProyecto(admin, otro, await evento()), /en vivo/);
+  const copia = await duplicateProyecto(admin, otro);
+  assert.equal((await getProyecto(admin, copia)).nombre, 'Congreso 2027 (copia)');
+  assert.deepEqual(await listSessions(admin, copia), []);
+
+  await endSession(admin, await evento());
+  await deleteProyecto(admin, otro, await evento());
+  assert.equal((await getProyecto(admin, otro)).saved, false);
+  assert.equal((await sessionReport(admin, s2)).polls[0].question, '¿Otro proyecto?'); // results survive
+  assert.equal((await evento()).proyectoId, null); // the projector falls back to the first project
+  await selectProyecto(admin, copia, await evento());
+  assert.equal((await evento()).proyectoId, copia);
+});
+
+test('only admins list, create or change projects; anyone reads one', async () => {
+  for (const db of [nobody, stranger]) {
+    await assertSucceeds(getDoc(proyectoRef(db, P)));
+    await assertFails(getDocs(collection(db, ROOT, 'evento', 'proyectos')));
+    await assertFails(setDoc(proyectoRef(db, 'nuevo'), { nombre: 'x', slides: [] }));
+    await assertFails(updateDoc(proyectoRef(db, P), { nombre: 'x' }));
+    await assertFails(deleteDoc(proyectoRef(db, P)));
+  }
+  await assertSucceeds(getDocs(collection(admin, ROOT, 'evento', 'proyectos')));
 });

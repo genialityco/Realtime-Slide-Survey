@@ -1,13 +1,15 @@
 // Premios Geniality on the published app, without deploying code: uploads the images to Firebase Storage
-// and writes the slides (simposio_leucemias_2026/presentacion), then keeps the «winner» slides up to date
-// from the votes. Uses the public web config (client/.env.production.local); the project's rules are open.
+// and writes the slides into their own project (simposio_leucemias_2026/evento/proyectos/premios-geniality),
+// then keeps the «winner» slides up to date from the votes. Other projects are never touched.
+// Uses the public web config (client/.env.production.local); the project's rules are open.
 //
-//   node scripts/premios.mjs subir                 backs up the current slides and uploads the Premios ones
+//   node scripts/premios.mjs subir                 creates / updates the «Premios Geniality» project
 //   node scripts/premios.mjs ganadores             writes the winners of the current (or last) session once
 //   node scripts/premios.mjs ganadores --watch     …and keeps them updated while votes come in (Ctrl+C ends)
-//   node scripts/premios.mjs restaurar <archivo>   puts a backup back (e.g. the symposium slides)
+//   node scripts/premios.mjs importar <archivo>    creates a NEW project from a backup (e.g. the symposium slides)
 //
-// Options: --fotos <carpeta> (default D:/Escritorio/Imagenes/empresa), --forzar (upload during a live session).
+// Options: --fotos <carpeta> (default D:/Escritorio/Imagenes/empresa), --forzar (upload while it is live),
+//          --proyecto <id> (default premios-geniality), --nombre <nombre> (importar).
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,7 +48,9 @@ const app = initializeApp({
 });
 const db = getFirestore(app);
 const storage = getStorage(app);
-const presentacionRef = doc(db, ROOT, 'presentacion');
+const PROYECTO = option('proyecto', 'premios-geniality');
+const proyectoRef = (pid) => doc(db, ROOT, 'evento', 'proyectos', pid);
+const presentacionRef = proyectoRef(PROYECTO);
 const eventoRef = doc(db, ROOT, 'evento');
 
 /** Uploads bytes to Storage (once: an existing file at that path is reused) and returns its URL. */
@@ -196,20 +200,19 @@ const optionIdsOf = (slides) => Object.fromEntries(slides.map((s) => [s.id, s.op
 
 async function subir() {
   const evento = (await getDoc(eventoRef)).data();
-  if (evento?.status === 'live' && !flag('forzar')) {
-    throw new Error(`Hay una sesión en vivo («${evento.sessionLabel}»). Finalízala en /admin o usa --forzar.`);
+  if (evento?.status === 'live' && (evento.proyectoId || 'principal') === PROYECTO && !flag('forzar')) {
+    throw new Error(`Este proyecto está en vivo («${evento.sessionLabel}»). Finaliza la sesión en /admin o usa --forzar.`);
   }
 
-  // 1. Backup of the current slides (local file + a copy in Firestore).
+  // 1. Local backup of this project's previous version, if any (other projects are not touched).
   const current = (await getDoc(presentacionRef)).data();
   if (current?.slides?.length) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const { updatedAt, ...data } = current;
+    const { updatedAt, createdAt, ...data } = current;
     mkdirSync(BACKUPS, { recursive: true });
-    const file = join(BACKUPS, `presentacion-${stamp}.json`);
+    const file = join(BACKUPS, `${PROYECTO}-${stamp}.json`);
     writeFileSync(file, JSON.stringify(data, null, 2));
-    await setDoc(doc(db, ROOT, `presentacion_respaldo_${stamp}`), { ...data, respaldadoEn: serverTimestamp() });
-    console.log(`Respaldo de las ${current.slides.length} diapositivas actuales: ${file}`);
+    console.log(`Respaldo de la versión anterior (${current.slides.length} diapositivas): ${file}`);
   }
 
   // 2. Images.
@@ -229,6 +232,8 @@ async function subir() {
   // 3. Slides.
   const slides = await buildSlides(team, urls);
   await setDoc(presentacionRef, {
+    nombre: current?.nombre ?? 'Premios Geniality',
+    createdAt: current?.createdAt ?? serverTimestamp(),
     slides,
     optionIds: optionIdsOf(slides),
     imagenes: [
@@ -238,7 +243,7 @@ async function subir() {
     ],
     updatedAt: serverTimestamp(),
   });
-  console.log(`Listo: ${slides.length} diapositivas (portada, ${CATEGORIAS.length} categorías + sus ganadores, cierre).`);
+  console.log(`Proyecto «${PROYECTO}»: ${slides.length} diapositivas (portada, ${CATEGORIAS.length} categorías + sus ganadores, cierre).`);
 }
 
 /** Tallies the votes of the session and writes every winner slide (only when something changed). */
@@ -277,9 +282,20 @@ async function writeWinners(team, votes, uploaded) {
 
 async function ganadores() {
   const evento = (await getDoc(eventoRef)).data();
-  const sid = option('sesion', evento?.sessionId);
-  if (!sid) throw new Error('No hay ninguna sesión. Inicia una en /admin.');
-  console.log(`Sesión: ${evento?.sessionLabel ?? sid} (${sid}, ${evento?.status === 'live' ? 'en vivo' : 'finalizada'})`);
+  let sid = option('sesion', null);
+  if (!sid) {
+    // The live (or last) session of this project.
+    if ((evento?.proyectoId || 'principal') === PROYECTO) sid = evento?.sessionId;
+    else {
+      const all = await getDocs(collection(db, ROOT, 'evento', 'sesiones'));
+      sid = all.docs
+        .filter((d) => d.data().proyectoId === PROYECTO)
+        .sort((a, b) => (b.data().startedAt?.toMillis?.() ?? 0) - (a.data().startedAt?.toMillis?.() ?? 0))[0]?.id;
+    }
+  }
+  if (!sid) throw new Error('Este proyecto no tiene sesiones. Inicia una en /admin.');
+  const liveHere = evento?.sessionId === sid && evento?.status === 'live';
+  console.log(`Sesión: ${sid} (${liveHere ? `en vivo · ${evento.sessionLabel}` : 'no está en vivo'})`);
   const team = loadTeam();
   const uploaded = {};
   const votos = collection(db, ROOT, 'evento', 'sesiones', sid, 'votos');
@@ -311,15 +327,26 @@ async function ganadores() {
   });
 }
 
-async function restaurar() {
+/** Creates a new project from a backup file; nothing existing is overwritten. */
+async function importar() {
   const file = args[1];
   if (!file || !existsSync(file)) throw new Error('Indica el archivo de respaldo (scripts/premios/respaldos/…json)');
   const data = JSON.parse(readFileSync(file, 'utf8'));
-  await setDoc(presentacionRef, { ...data, updatedAt: serverTimestamp() });
-  console.log(`Restauradas ${data.slides.length} diapositivas desde ${basename(file)}.`);
+  if (!data.slides?.length) throw new Error('El archivo no tiene diapositivas.');
+  const pid = `importado-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
+  const nombre = option('nombre', `Importado de ${basename(file, '.json')}`);
+  await setDoc(proyectoRef(pid), {
+    nombre,
+    slides: data.slides,
+    optionIds: data.optionIds ?? optionIdsOf(data.slides),
+    imagenes: data.imagenes ?? [],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  console.log(`Nuevo proyecto «${nombre}» (${pid}) con ${data.slides.length} diapositivas.`);
 }
 
-const commands = { subir, ganadores, restaurar };
+const commands = { subir, ganadores, importar, restaurar: importar };
 if (command === 'muestra') {
   // Preview only: writes the composed images locally (no Firebase writes).
   const team = loadTeam();
@@ -329,7 +356,7 @@ if (command === 'muestra') {
   process.exit(0);
 }
 if (!commands[command]) {
-  console.log('Uso: node scripts/premios.mjs subir | ganadores [--watch] | restaurar <archivo>');
+  console.log('Uso: node scripts/premios.mjs subir | ganadores [--watch] | importar <archivo> [--nombre <nombre>]');
   process.exit(1);
 }
 commands[command]()

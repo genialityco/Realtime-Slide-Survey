@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { auth, db } from '../firebase.js';
 import { isAdmin } from '../data/evento.js';
+import { ensureProyectos } from '../data/proyectos.js';
 
 const AdminContext = createContext(null);
 export const useAdmin = () => useContext(AdminContext);
@@ -16,7 +17,10 @@ export default function AdminGate({ children }) {
       onAuthStateChanged(auth, async (u) => {
         setUser(u);
         if (!u || u.isAnonymous) return setStatus('login');
-        setStatus((await isAdmin(db, u.uid)) ? 'ok' : 'forbidden');
+        if (!(await isAdmin(db, u.uid))) return setStatus('forbidden');
+        // First visit after projects were introduced: the existing presentation becomes the first project.
+        await ensureProyectos(db).catch(console.error);
+        setStatus('ok');
       }),
     [],
   );
@@ -30,7 +34,7 @@ export default function AdminGate({ children }) {
       <main className="page page--narrow">
         <h2>Sin permisos de administrador</h2>
         <p>
-          La cuenta <b>{user?.email}</b> no es administradora del simposio (UID: <code>{user?.uid}</code>).
+          La cuenta <b>{user?.email}</b> no es administradora de la plataforma (UID: <code>{user?.uid}</code>).
         </p>
         <button onClick={() => signOut(auth)}>Cerrar sesión</button>
       </main>
@@ -60,7 +64,7 @@ function Login() {
 
   return (
     <main className="page page--narrow">
-      <h2>Administración del simposio</h2>
+      <h2>Administración</h2>
       <form className="card form" onSubmit={submit}>
         <label>
           Correo

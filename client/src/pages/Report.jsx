@@ -22,7 +22,7 @@ export default function Report() {
   return (
     <main className="page">
       <header className="toolbar">
-        <Link to="/admin">← Panel</Link>
+        <Link to={`/admin/p/${session.proyectoId}`}>← Panel</Link>
         <span className={`badge badge--${session.status}`}>{session.status === 'live' ? 'En vivo' : 'Finalizada'}</span>
         <span className="spacer" />
         <button onClick={() => downloadText(`resultados-${slug}.csv`, resultsCsv(report))}>⬇ Resultados (CSV)</button>

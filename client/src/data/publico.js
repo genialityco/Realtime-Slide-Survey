@@ -2,7 +2,7 @@
 import { doc, getDoc, onSnapshot, runTransaction, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { ROOT, findSlide } from '../simposio.js';
 import { AppError, normalizeAttendee, withOptions } from './model.js';
-import { getPresentacion, presentacionRef, subscribePresentacion } from './presentacion.js';
+import { getProyecto, proyectoDe, proyectoRef, subscribeProyecto } from './proyectos.js';
 
 const asistenteRef = (db, cedula) => doc(db, ROOT, 'evento', 'asistentes', cedula);
 const dispositivoRef = (db, uid) => doc(db, ROOT, 'evento', 'dispositivos', uid);
@@ -53,8 +53,8 @@ export async function register(db, uid, form) {
 }
 
 /**
- * Follows the projected slide. Listens to `evento` (current slide, its visibility and published results),
- * `presentacion` (slide contents, so edits show up live) and this person's vote on the current poll.
+ * Follows the projected slide. Listens to `evento` (project, current slide, its visibility and published
+ * results), that project's slides (so edits show up live) and this person's vote on the current poll.
  * onChange({ status, sessionId, slide, resultsVisible, results, myVote, myVoteLoaded })
  */
 export function subscribe(db, cedula, onChange, onError = console.error) {
@@ -64,6 +64,8 @@ export function subscribe(db, cedula, onChange, onError = console.error) {
   let myVoteLoaded = false;
   let voteKey = null;
   let voteUnsub = null;
+  let slidesPid = null;
+  let slidesUnsub = null;
 
   const emit = () => {
     if (!evento || !slides) return;
@@ -105,18 +107,27 @@ export function subscribe(db, cedula, onChange, onError = console.error) {
     doc(db, ROOT, 'evento'),
     (s) => {
       evento = s.exists() ? s.data() : { status: 'idle' };
+      followSlides(proyectoDe(evento));
       sync();
     },
     onError,
   );
-  const unsubSlides = subscribePresentacion(
-    db,
-    (p) => {
-      slides = p.slides;
-      sync();
-    },
-    onError,
-  );
+
+  function followSlides(pid) {
+    if (pid === slidesPid) return;
+    slidesUnsub?.();
+    slides = null;
+    slidesPid = pid;
+    slidesUnsub = subscribeProyecto(
+      db,
+      pid,
+      (p) => {
+        slides = p.slides;
+        sync();
+      },
+      onError,
+    );
+  }
 
   function sync() {
     if (!evento || !slides) return;
@@ -127,7 +138,7 @@ export function subscribe(db, cedula, onChange, onError = console.error) {
 
   return () => {
     unsubEvento();
-    unsubSlides();
+    slidesUnsub?.();
     voteUnsub?.();
   };
 }
@@ -140,14 +151,14 @@ export async function vote(db, uid, sid, slideId, cedula, opcion) {
   const closed = 'No se registró el voto: la pregunta ya se cerró.';
   try {
     await runTransaction(db, async (tx) => {
-      const [evento, existing, presentacion] = await Promise.all([
+      const [evento, existing] = await Promise.all([
         tx.get(doc(db, ROOT, 'evento')),
         tx.get(votoRef(db, sid, slideId, cedula)),
-        tx.get(presentacionRef(db)),
       ]);
       const e = evento.data();
       if (!e || e.status !== 'live' || e.sessionId !== sid || e.slideId !== slideId) throw new AppError(closed);
-      const slides = presentacion.data()?.slides ?? (await getPresentacion(db)).slides;
+      const proyecto = await tx.get(proyectoRef(db, proyectoDe(e)));
+      const slides = proyecto.data()?.slides ?? (await getProyecto(db, proyectoDe(e))).slides;
       if (!findSlide(slides, slideId)?.options?.some((o) => o.id === opcion)) throw new AppError('Opción no válida.');
       if (existing.exists()) throw new AppError('Ya habías votado en esta pregunta.');
       tx.set(votoRef(db, sid, slideId, cedula), { slideId, cedula, opcion, uid, createdAt: serverTimestamp() });

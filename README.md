@@ -1,10 +1,23 @@
 # Encuesta en vivo · Simposio de Leucemias Agudas y Crónicas
 
-App exclusiva para el simposio (16 y 17 de octubre de 2026). Las diapositivas se editan desde
-**/admin/editor** y se guardan en Firestore; la presentación inicial (portada 1.jpg y 6 preguntas sobre 2.jpg)
-está en [client/src/simposio.js](client/src/simposio.js) y se usa la primera vez o con «Restaurar presentación original».
+Plataforma de encuestas en vivo **multiproyecto**: cada proyecto (una presentación) tiene sus propias
+diapositivas, imágenes, sesiones y resultados, así que para una encuesta nueva se crea otro proyecto sin borrar
+nada. El enlace y el QR del público son siempre los mismos y muestran el proyecto que esté en vivo (uno a la vez).
 
-### Editor (/admin/editor)
+### Proyectos (/admin)
+
+- **Nuevo proyecto**: en blanco o desde la plantilla del simposio
+  ([client/src/simposio.js](client/src/simposio.js)). **Duplicar** copia diapositivas e imágenes (no las sesiones).
+- **Presentar** abre el panel del proyecto (`/admin/p/{id}`): iniciar sesión, controlarla en vivo y ver sus
+  sesiones y CSV. **Poner en la proyección** muestra su portada antes de iniciar.
+- Iniciar una sesión en un proyecto finaliza la que estuviera en vivo en otro (se pide confirmación).
+- **Eliminar** borra solo las diapositivas: los resultados de sus sesiones se conservan (cada sesión guarda una
+  copia de las diapositivas). El proyecto en vivo no se puede eliminar.
+- Migración automática: la primera vez que un admin entra, la presentación que había
+  (`simposio_leucemias_2026/presentacion`) se convierte en el proyecto «Presentación principal» (id `principal`),
+  con todas las sesiones anteriores. El documento original no se borra.
+
+### Editor (/admin/p/{id}/editor)
 
 - Textos: título superior, caso/texto, pregunta. Opciones: 2 a 10, agregar, quitar, reordenar.
 - Formato: **negrita**, *cursiva* y ==resaltado== (botones B / I / Resaltar sobre el texto seleccionado; se guardan
@@ -26,13 +39,13 @@ Corre sobre **Firebase**, proyecto `lenovo-experiences`, y todo vive en una sola
 
 ## Cómo funciona
 
-- **QR → `/`**: el asistente se registra **una sola vez** (nombre, cédula, correo, autorización de datos). Queda
+- **QR → `/`** (el proyecto en vivo): el asistente se registra **una sola vez** (nombre, cédula, correo, autorización de datos). Queda
   ligado al celular (usuario anónimo de Firebase): si sale y vuelve, entra directo.
 - **Sincronización**: el celular escucha un único documento, `simposio_leucemias_2026/evento`, que dice qué
   diapositiva se está proyectando. Al cambiar de diapositiva, el celular cambia de inmediato y la pregunta
   anterior se cierra (las reglas rechazan votos de preguntas que ya no están en pantalla).
-- **Proyección (`/proyeccion`)**: se controla con flechas, AvPág/RePág o un **puntero de presentación**. El panel
-  (`/admin`) muestra el recuento en vivo, el QR y los botones de mostrar/ocultar resultados.
+- **Proyección (`/proyeccion`)**: muestra el proyecto en vivo; se controla con flechas, AvPág/RePág o un **puntero de presentación**. El panel
+  del proyecto (`/admin/p/{id}`) muestra el recuento en vivo, el QR y los botones de mostrar/ocultar resultados.
 - **Resultados**: un voto por persona y pregunta; la revotación es una pregunta independiente. Cada **sesión**
   («Ensayo», «Día 1», …) guarda sus votos por separado; los asistentes registrados se conservan entre sesiones.
   Exportación CSV desde el panel.
@@ -44,11 +57,12 @@ Corre sobre **Firebase**, proyecto `lenovo-experiences`, y todo vive en una sola
 ```
 simposio_leucemias_2026/
   admins                        { uids: [...] }        quién administra
-  presentacion                  { slides, optionIds, imagenes }   diapositivas editables
-  evento                        estado en vivo: sessionId, slideId, showQr, resultsVisible, results
+  presentacion                  presentación única anterior a los proyectos (se conserva; ya no se usa)
+  evento                        estado en vivo: proyectoId, sessionId, slideId, qrMode, resultsVisible, results
+  evento/proyectos/{id}         { nombre, slides, optionIds, imagenes }   un proyecto (diapositivas editables)
   evento/asistentes/{cédula}    nombre, correo, uid     (solo admins)
   evento/dispositivos/{uid}     { cedula, nombre }      (registro de cada celular)
-  evento/sesiones/{sessionId}   label, status, fechas, slides (copia al iniciar)
+  evento/sesiones/{sessionId}   proyectoId, label, status, fechas, slides (copia al iniciar)
   evento/sesiones/{sessionId}/votos/{slideId}__{cédula}   { opcion }   pollInstanceId = sessionId:slideId
 ```
 
@@ -74,7 +88,7 @@ No se despliega automáticamente: `firebase.json` no incluye Firestore.
 ```bash
 npm install
 npm run dev     # emuladores + Vite: http://localhost:5173 (público) y /admin (admin@example.com / admin123)
-npm test        # 10 pruebas: flujo con reglas abiertas (como producción) y con las reglas protegidas
+npm test        # 20 pruebas: flujo con reglas abiertas (como producción) y con las reglas protegidas
 ```
 
 ## Despliegue
@@ -90,7 +104,7 @@ Admins: usuario de Firebase Auth (correo/contraseña) cuyo UID esté en `simposi
 
 ## Durante el evento
 
-1. `/admin` → nombre de la sesión (p. ej. «Día 1») → **Iniciar**. El QR aparece en la proyección.
+1. `/admin` → **Presentar** en el proyecto → nombre de la sesión (p. ej. «Día 1») → **Iniciar**. El QR aparece en la proyección.
 2. **Abrir proyección** → llevarla al proyector (doble clic = pantalla completa).
 3. Avanzar con el puntero; **Mostrar resultados** cuando corresponda.
 4. **Finalizar sesión** y descargar los CSV.

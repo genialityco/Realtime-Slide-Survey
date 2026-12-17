@@ -1,6 +1,6 @@
 // The symposium: Firestore namespace, editor choices and the initial slides.
-// The live slides are stored in simposio_leucemias_2026/presentacion and edited from /admin/editor;
-// DEFAULT_SLIDES only seeds that document the first time.
+// Each project's slides are stored in simposio_leucemias_2026/evento/proyectos/{id} and edited from
+// /admin/p/{id}/editor; DEFAULT_SLIDES is the symposium template (first project, «Plantilla del simposio»).
 
 /** Root collection, exclusive to this event (Firestore documents and the Storage folder). */
 export const ROOT = 'simposio_leucemias_2026';

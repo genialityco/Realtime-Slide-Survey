@@ -294,3 +294,5 @@ mark { background: #fde047; color: #1f2a30; padding: 0 0.15em; border-radius: 3p
 .format-bar { display: inline-flex; gap: 4px; }
 .format-bar button { padding: 4px 10px; min-width: 36px; display: inline-grid; place-items: center; }
 .format-bar mark { padding: 0 4px; }
+a.button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+a.badge { text-decoration: none; color: inherit; }

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase.js';
 import { eventoRef } from '../data/evento.js';
-import { restoreDefaults, savePresentacion, subscribePresentacion } from '../data/presentacion.js';
+import { proyectoDe, saveProyecto, subscribeProyecto } from '../data/proyectos.js';
 import { uploadImage } from '../data/imagenes.js';
 import { MAX_OPTIONS, MIN_OPTIONS, normalizeSlides, randomId, validImageUrl } from '../data/model.js';
 import { BACKGROUNDS, CHART_TYPES, IMAGE_POSITIONS, POLL_STYLE, TEXT_ALIGNS } from '../simposio.js';
@@ -29,6 +29,7 @@ const newSlide = (type, style) => ({
 });
 
 export default function Editor() {
+  const { proyectoId } = useParams();
   const [saved, setSaved] = useState(null); // { slides, imagenes } as stored
   const [slides, setSlides] = useState(null);
   const [imagenes, setImagenes] = useState([]);
@@ -41,8 +42,9 @@ export default function Editor() {
 
   useEffect(
     () =>
-      subscribePresentacion(
+      subscribeProyecto(
         db,
+        proyectoId,
         (p) => {
           setSaved(p);
           if (!loaded.current) {
@@ -53,7 +55,7 @@ export default function Editor() {
         },
         (e) => setError(e.message),
       ),
-    [],
+    [proyectoId],
   );
   useEffect(() => onSnapshot(eventoRef(db), (s) => setEvento(s.exists() ? s.data() : null)), []);
 
@@ -69,10 +71,18 @@ export default function Editor() {
   }, [dirty]);
 
   if (!slides) return <main className="page">{error || 'Cargando…'}</main>;
+  if (!saved.saved) {
+    return (
+      <main className="page page--narrow">
+        <p>Este proyecto no existe o fue eliminado.</p>
+        <Link to="/admin">← Proyectos</Link>
+      </main>
+    );
+  }
 
   const index = Math.min(selected, slides.length - 1);
   const slide = slides[index];
-  const live = evento?.status === 'live';
+  const live = evento?.status === 'live' && proyectoDe(evento) === proyectoId;
 
   const updateSlideWith = (fn) => setSlides((all) => all.map((s, i) => (i === index ? fn(s) : s)));
   const updateSlide = (patch) => updateSlideWith((s) => ({ ...s, ...patch }));
@@ -108,7 +118,7 @@ export default function Editor() {
     setStatus('Guardando…');
     try {
       normalizeSlides(slides); // validate before writing
-      const clean = await savePresentacion(db, slides, { imagenes, evento });
+      const clean = await saveProyecto(db, proyectoId, slides, { imagenes, evento });
       setSlides(clean);
       setStatus('Guardado ✓');
       setTimeout(() => setStatus(''), 2500);
@@ -121,8 +131,8 @@ export default function Editor() {
   return (
     <main className="page page--wide editor-page">
       <header className="toolbar editor-toolbar">
-        <Link to="/admin">← Panel</Link>
-        <strong>Editor de diapositivas</strong>
+        <Link to={`/admin/p/${proyectoId}`}>← Panel</Link>
+        <strong>Editor · {saved.nombre}</strong>
         {live && <span className="badge badge--live">Sesión en vivo: los cambios se ven al guardar</span>}
         <span className="spacer" />
         <span className={dirty ? 'warn small' : 'muted small'}>{status || (dirty ? 'Cambios sin guardar' : 'Sin cambios')}</span>
@@ -164,17 +174,6 @@ export default function Editor() {
             <button onClick={() => insert(newSlide('poll', slide.style), slides.length)}>+ Encuesta</button>
             <button onClick={() => insert(newSlide('content', slide.style), slides.length)}>+ Contenido</button>
           </div>
-          <button
-            className="danger small-btn"
-            onClick={() =>
-              confirm('¿Restaurar las 7 diapositivas originales del simposio? Se reemplaza la presentación actual.') &&
-              restoreDefaults(db, evento)
-                .then((clean) => (setSlides(clean), setSelected(0)))
-                .catch((e) => setError(e.message))
-            }
-          >
-            Restaurar presentación original
-          </button>
         </aside>
 
         <section className="editor-main">

@@ -1,4 +1,4 @@
-// Admin side: drive the live event. Everything lives under simposio_leucemias_2026 (see firestore.rules).
+// Admin side: drive the live event. Everything lives under simposio_leucemias_2026 (see firestore rules).
 import {
   collection,
   doc,
@@ -12,8 +12,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { ROOT } from '../simposio.js';
-import { publicResults, randomId, tally } from './model.js';
-import { getPresentacion, presentacionRef } from './presentacion.js';
+import { AppError, publicResults, randomId, tally } from './model.js';
+import { getProyecto, proyectoDe, proyectoDeSesion, subscribeProyecto } from './proyectos.js';
 
 export const eventoRef = (db) => doc(db, ROOT, 'evento');
 const adminsRef = (db) => doc(db, ROOT, 'admins');
@@ -32,11 +32,12 @@ export async function isAdmin(db, uid) {
 }
 
 /**
- * Starts a new run (e.g. "Ensayo", "Día 1"). Votes are stored per session, so runs never mix.
- * A live session, if any, is ended first.
+ * Starts a new run (e.g. "Ensayo", "Día 1") of project `pid`. Votes are stored per session, so runs never
+ * mix. A live session, if any (of this or another project), is ended first.
  */
-export async function startSession(db, label, current) {
-  const { slides } = await getPresentacion(db);
+export async function startSession(db, pid, label, current) {
+  const { slides, saved } = await getProyecto(db, pid);
+  if (!saved) throw new AppError('El proyecto no existe.');
   const sid = `${new Date().toISOString().slice(0, 10)}-${randomId(6)}`;
   const batch = writeBatch(db);
   if (current?.status === 'live' && current.sessionId) {
@@ -44,12 +45,14 @@ export async function startSession(db, label, current) {
   }
   batch.set(sesionRef(db, sid), {
     label: String(label || 'Sesión').trim(),
+    proyectoId: pid,
     status: 'live',
     startedAt: serverTimestamp(),
     endedAt: null,
     slides, // snapshot: saved results always show the questions as asked
   });
   batch.set(eventoRef(db), {
+    proyectoId: pid,
     sessionId: sid,
     sessionLabel: String(label || 'Sesión').trim(),
     status: 'live',
@@ -120,10 +123,12 @@ export async function endSession(db, evento) {
   await batch.commit();
 }
 
-export async function listSessions(db) {
+/** Saved sessions of one project, newest first, with their vote counts. */
+export async function listSessions(db, pid) {
   const snap = await getDocs(sesionesCol(db));
+  const docs = snap.docs.filter((d) => proyectoDeSesion(d.data()) === pid);
   const sessions = await Promise.all(
-    snap.docs.map(async (d) => ({
+    docs.map(async (d) => ({
       id: d.id,
       ...d.data(),
       votes: (await getCountFromServer(votosCol(db, d.id))).data().count,
@@ -135,7 +140,8 @@ export async function listSessions(db) {
 const pollMeta = (poll) => ({ title: poll.title, body: poll.body, question: poll.question, style: poll.style });
 
 /**
- * Live admin view: `evento`, per-poll tallies of the current session (from the votes) and registrations.
+ * Live admin view of the project on the projector (`evento.proyectoId`): `evento`, its slides, per-poll
+ * tallies of the current session (from the votes) and registrations.
  * Calls onChange({ evento, polls, attendeeCount }); returns an unsubscribe function.
  */
 export function subscribeAdmin(db, onChange, onError = console.error) {
@@ -143,8 +149,11 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
   let slides = null;
   let votes = [];
   let attendeeCount = 0;
+  let proyecto = null;
   let votesSid = null;
   let votesUnsub = null;
+  let slidesPid = null;
+  let slidesUnsub = null;
 
   const emit = () => {
     if (!evento || !slides) return;
@@ -156,7 +165,7 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
       published: evento.published?.[p.id] ?? null,
     }));
     const voterCount = new Set(votes.map((v) => v.uid)).size; // anonymous phones that voted this session
-    onChange({ evento, slides, polls, attendeeCount, voterCount });
+    onChange({ evento, proyecto, slides, polls, attendeeCount, voterCount });
   };
 
   const unsubEvento = onSnapshot(
@@ -178,16 +187,22 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
             )
           : null;
       }
-      emit();
-    },
-    onError,
-  );
-
-  const unsubPresentacion = onSnapshot(
-    presentacionRef(db),
-    (snap) => {
-      slides = snap.exists() && snap.data().slides?.length ? snap.data().slides : null;
-      if (!slides) getPresentacion(db).then((p) => ((slides = p.slides), emit()), onError);
+      const pid = proyectoDe(evento);
+      if (pid !== slidesPid) {
+        slidesUnsub?.();
+        slides = null;
+        slidesPid = pid;
+        slidesUnsub = subscribeProyecto(
+          db,
+          pid,
+          (p) => {
+            slides = p.slides;
+            proyecto = { id: p.id, nombre: p.nombre, saved: p.saved };
+            emit();
+          },
+          onError,
+        );
+      }
       emit();
     },
     onError,
@@ -204,7 +219,7 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
 
   return () => {
     unsubEvento();
-    unsubPresentacion();
+    slidesUnsub?.();
     unsubAsistentes();
     votesUnsub?.();
   };
@@ -212,13 +227,14 @@ export function subscribeAdmin(db, onChange, onError = console.error) {
 
 /** Persisted results of one session, the registered attendees and each one's answers. */
 export async function sessionReport(db, sid) {
-  const [sesion, votosSnap, asistentesSnap, presentacion] = await Promise.all([
+  const [sesion, votosSnap, asistentesSnap] = await Promise.all([
     getDoc(sesionRef(db, sid)),
     getDocs(votosCol(db, sid)),
     getDocs(asistentesCol(db)),
-    getPresentacion(db),
   ]);
-  const slides = sesion.data()?.slides ?? presentacion.slides; // as asked in that session
+  const proyectoId = proyectoDeSesion(sesion.data());
+  // As asked in that session (older sessions without a copy fall back to the project's slides).
+  const slides = sesion.data()?.slides ?? (await getProyecto(db, proyectoId)).slides;
   const votes = votosSnap.docs.map((d) => d.data());
   const voteOf = new Map(votes.map((v) => [`${v.slideId}:${v.cedula}`, v.opcion]));
   const polls = slides
@@ -240,7 +256,7 @@ export async function sessionReport(db, sid) {
     }));
   const { slides: _snapshot, ...session } = sesion.data() ?? {};
   return {
-    session: { id: sid, ...session },
+    session: { id: sid, ...session, proyectoId },
     attendees,
     attendeeCount: attendees.length,
     polls,
