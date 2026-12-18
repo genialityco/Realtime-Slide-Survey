@@ -11,7 +11,7 @@ export const randomId = (length = 8) => {
 // ── Slides ─────────────────────────────────────────────────────────────────
 
 export const MIN_OPTIONS = 2;
-export const MAX_OPTIONS = 10;
+export const MAX_OPTIONS = 12;
 const CHARTS = ['bar', 'column', 'pie', 'donut'];
 const POSITIONS = ['right', 'left', 'top', 'bottom'];
 const ALIGNS = ['left', 'center', 'right', 'justify'];

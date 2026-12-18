@@ -8,7 +8,8 @@
 //   node scripts/premios.mjs ganadores --watch     …and keeps them updated while votes come in (Ctrl+C ends)
 //   node scripts/premios.mjs importar <archivo>    creates a NEW project from a backup (e.g. the symposium slides)
 //
-// Options: --fotos <carpeta> (default D:/Escritorio/Imagenes/empresa), --forzar (upload while it is live),
+// Options: --fotos <carpeta> (default D:/Escritorio/Imagenes/premios-2026), --forzar (upload while it is live),
+//          --extra <nombres> (people without a photo in --fotos, comma separated; default Carlos,Cristian),
 //          --proyecto <id> (default premios-geniality), --nombre <nombre> (importar).
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -16,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { initializeApp } from 'firebase/app';
 import { collection, doc, getDoc, getDocs, getFirestore, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
-import { CATEGORIAS } from './premios/contenido.mjs';
+import { CATEGORIAS, REGLA_DE_ORO } from './premios/contenido.mjs';
 
 const ROOT = 'simposio_leucemias_2026'; // the namespace the published app reads
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +29,11 @@ const args = process.argv.slice(2);
 const command = args[0];
 const flag = (name) => args.includes(`--${name}`);
 const option = (name, fallback) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : fallback);
-const FOTOS = option('fotos', 'D:/Escritorio/Imagenes/empresa');
+const FOTOS = option('fotos', 'D:/Escritorio/Imagenes/premios-2026');
+const EXTRA = option('extra', 'Carlos,Cristian')
+  .split(',')
+  .map((t) => t.trim())
+  .filter(Boolean);
 
 // ── Firebase ───────────────────────────────────────────────────────────────
 
@@ -70,53 +75,69 @@ async function upload(name, bytes, contentType, { reuse = true } = {}) {
 // ── Team photos and composed images (SVG with the PNG photos embedded) ─────
 
 const NAMES = { juanc: 'Juan C', juanf: 'Juan F' };
-const PHOTO_W = 357;
-const PHOTO_H = 483;
 
-/** The team, in file order: «Recurso 16stefanny nombre.png» → { id: 'stefanny', text: 'Stefanny', png }. */
+/**
+ * The team, in file order: «01 stefanny.jpg» → { id: 'stefanny', text: 'Stefanny', photo: 'data:image/jpeg;base64,…' }
+ * (square photos framed on the face), then the --extra people without a photo ({ …, photo: null }).
+ */
 function loadTeam() {
   if (!existsSync(FOTOS)) throw new Error(`No existe la carpeta de fotos: ${FOTOS}`);
   const team = readdirSync(FOTOS)
-    .map((file) => ({ file, m: file.match(/^\D*(\d+)\s*([a-z]+)\b.*\.png$/i) }))
+    .map((file) => ({ file, m: file.match(/^\D*(\d+)\s*([a-z]+)\b.*\.(png|jpe?g)$/i) }))
     .filter(({ m }) => m)
     .sort((a, b) => Number(a.m[1]) - Number(b.m[1]))
     .map(({ file, m }) => {
       const id = m[2].toLowerCase();
+      const type = m[3].toLowerCase() === 'png' ? 'image/png' : 'image/jpeg';
       return {
         id,
         text: NAMES[id] ?? id[0].toUpperCase() + id.slice(1),
-        png: readFileSync(join(FOTOS, file)).toString('base64'),
+        photo: `data:${type};base64,${readFileSync(join(FOTOS, file)).toString('base64')}`,
       };
     });
-  if (team.length < 2 || team.length > 10) throw new Error(`Se necesitan entre 2 y 10 fotos PNG en ${FOTOS} (hay ${team.length})`);
+  for (const text of EXTRA) {
+    const id = text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[^a-z0-9]/g, '');
+    if (!team.some((p) => p.id === id)) team.push({ id, text, photo: null });
+  }
+  if (team.length < 2 || team.length > 12) throw new Error(`Se necesitan entre 2 y 12 personas (hay ${team.length})`);
   return team;
 }
 
-const photo = (p, x, y) =>
-  `<image x="${x}" y="${y}" width="${PHOTO_W}" height="${PHOTO_H}" href="data:image/png;base64,${p.png}"/>`;
+const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
-/** 3-column grid of every photo with the option letter (A, B, C…) on each, as the poll shows them. */
-function gridSvg(team) {
-  const cols = 3;
-  const gap = 24;
-  const rows = Math.ceil(team.length / cols);
-  const w = cols * PHOTO_W + (cols - 1) * gap;
-  const h = rows * PHOTO_H + (rows - 1) * gap;
-  const cells = team.map((p, i) => {
-    const x = (i % cols) * (PHOTO_W + gap);
-    const y = Math.floor(i / cols) * (PHOTO_H + gap);
-    const letter = String.fromCharCode(65 + i);
-    return `${photo(p, x, y)}<circle cx="${x + 46}" cy="${y + 46}" r="40" fill="#38bdf8"/><text x="${x + 46}" y="${y + 47}" text-anchor="middle" dominant-baseline="central" font-family="Arial, sans-serif" font-weight="700" font-size="46" fill="#0a1226">${letter}</text>`;
-  });
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${cells.join('')}</svg>`;
-}
+const FACE = 400; // each photo is drawn as a circle of this diameter with a ring in the accent colour
+const RING = 12;
 
-/** The winner(s) side by side. */
+/** The person's round photo with its ring (or, without a photo, their initial) at (x, y). */
+const face = (p, x, y) => {
+  const c = FACE / 2;
+  const r = c - RING / 2;
+  const clip = `f-${p.id}-${x}`;
+  const inner = p.photo
+    ? `<clipPath id="${clip}"><circle cx="${x + c}" cy="${y + c}" r="${r}"/></clipPath>` +
+      `<image x="${x}" y="${y}" width="${FACE}" height="${FACE}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clip})" href="${p.photo}"/>`
+    : `<circle cx="${x + c}" cy="${y + c}" r="${r}" fill="#1e3a6e"/>` +
+      `<text x="${x + c}" y="${y + c + 6}" text-anchor="middle" dominant-baseline="central" font-family="Arial, sans-serif" font-weight="700" font-size="190" fill="#ffffff">${esc(p.text[0].toUpperCase())}</text>`;
+  return `${inner}<circle cx="${x + c}" cy="${y + c}" r="${r}" fill="none" stroke="#38bdf8" stroke-width="${RING}"/>`;
+};
+
+/** One option's photo. */
+const faceSvg = (p) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${FACE} ${FACE}" width="${FACE}" height="${FACE}">${face(p, 0, 0)}</svg>`;
+
+/** The winner(s) side by side, each with their name below (several may win in one category). */
 function winnersSvg(winners) {
   const gap = 40;
-  const w = winners.length * PHOTO_W + (winners.length - 1) * gap;
-  const cells = winners.map((p, i) => photo(p, i * (PHOTO_W + gap), 0));
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${PHOTO_H}" width="${w}" height="${PHOTO_H}">${cells.join('')}</svg>`;
+  const h = FACE + 110;
+  const w = winners.length * FACE + (winners.length - 1) * gap;
+  const cells = winners.map((p, i) => {
+    const x = i * (FACE + gap);
+    return `${face(p, x, 0)}<text x="${x + FACE / 2}" y="${FACE + 70}" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="64" fill="#ffffff">${esc(p.text)}</text>`;
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${cells.join('')}</svg>`;
 }
 
 const svgBytes = (svg) => new TextEncoder().encode(svg);
@@ -135,12 +156,21 @@ const STYLE = {
   textAlign: 'left',
 };
 
-const pollId = (i) => `premio-${i + 1}`;
+const introId = (i) => `premio-${i + 1}-intro`;
+const pollId = (i, k) => `premio-${i + 1}-p${k + 1}`; // one poll per question of the category
+const pollIds = (i) => CATEGORIAS[i].preguntas.map((_, k) => pollId(i, k));
 const winnerId = (i) => `premio-${i + 1}-ganador`;
 
-/** Winner slide: before any vote «¿Quién será?», then the photo(s) of the most voted person(s). */
+const listOf = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names.at(-1)}` : names[0]);
+const votos = (n) => `${n} ${n === 1 ? 'voto' : 'votos'}`;
+
+/**
+ * Winner slide: before any vote «¿Quiénes serán?», then whoever won each of the category's questions,
+ * each person once (one who won two questions appears once, so there may be 3, 2 or 1 photos).
+ * result: { perQuestion: [{ winners: [person…], votes }], people: [person…], url }.
+ */
 function winnerSlide(i, style, result) {
-  const [, , kicker, titulo, descripcion] = CATEGORIAS[i];
+  const { kicker, revelado: titulo, descripcion } = CATEGORIAS[i];
   const base = {
     id: winnerId(i),
     type: 'content',
@@ -148,18 +178,22 @@ function winnerSlide(i, style, result) {
     options: [],
     style: { ...style, textScale: 1.35, contentTop: 14 },
   };
-  if (!result?.winners.length) {
-    return { ...base, body: descripcion, question: '¿Quién será? 🥁', image: null };
+  if (!result?.people.length) {
+    return { ...base, body: descripcion, question: '¿Quiénes serán? 🥁', image: null };
   }
-  const { winners, votes } = result;
-  const names = winners.map((w) => w.text);
-  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names.at(-1)}` : names[0];
-  const count = `${votes} ${votes === 1 ? 'voto' : 'votos'}${winners.length > 1 ? ' cada uno' : ''}`;
+  const { perQuestion, people } = result;
+  const lines = perQuestion.map(({ winners, votes }, k) =>
+    winners.length
+      ? `Pregunta ${k + 1}: **${listOf(winners.map((w) => w.text))}** · ${votos(votes)}${winners.length > 1 ? ' cada uno (empate)' : ''}`
+      : `Pregunta ${k + 1}: sin votos`,
+  );
+  const names = listOf(people.map((p) => p.text));
   return {
     ...base,
-    body: `${descripcion}\n\n**${winners.length > 1 ? '¡Empate! ' : ''}${count}**`,
-    question: `¡${list}!`,
-    image: { url: result.url, position: 'left', size: Math.min(60, 30 + 14 * (winners.length - 1)) },
+    title: `🏆 ${titulo}`,
+    body: lines.join('\n'),
+    question: people.length > 1 ? `¡Los ganadores son ${names}!` : `¡Quien gana es ${names}!`,
+    image: { url: result.url, position: 'left', size: Math.min(60, 26 + 12 * (people.length - 1)) },
   };
 }
 
@@ -177,17 +211,37 @@ async function buildSlides(team, urls) {
   });
   return [
     imageOnly('premios-portada', urls.portada),
-    ...CATEGORIAS.flatMap(([titulo, texto], i) => [
+    {
+      id: 'premios-regla',
+      type: 'content',
+      title: 'PREMIOS GENIALITY 2026',
+      body: REGLA_DE_ORO,
+      question: '⭐ Regla de oro',
+      options: [],
+      style: { ...style, textScale: 1.35, contentTop: 14 },
+      image: null,
+    },
+    ...CATEGORIAS.flatMap(({ titulo, premio, para, preguntas }, i) => [
       {
-        id: pollId(i),
-        type: 'poll',
-        title: 'Categoría oficial',
-        body: texto,
-        question: titulo,
-        options: team.map(({ id, text }) => ({ id, text })),
-        style,
-        image: { url: urls.grid, position: 'right', size: 42 },
+        id: introId(i),
+        type: 'content',
+        title: `Categoría oficial · ${titulo}`, // the slide shows kicker, body, then the big question
+        body: para,
+        question: premio,
+        options: [],
+        style: { ...style, textScale: 1.35, contentTop: 14 },
+        image: null,
       },
+      ...preguntas.map((pregunta, k) => ({
+        id: pollId(i, k),
+        type: 'poll',
+        title: `${titulo} · Pregunta ${k + 1} de ${preguntas.length}`,
+        body: '',
+        question: pregunta,
+        options: team.map(({ id, text, url }) => ({ id, text, image: url })),
+        style,
+        image: null,
+      })),
       winnerSlide(i, style, null),
     ]),
     imageOnly('premios-cierre', urls.cierre),
@@ -223,10 +277,8 @@ async function subir() {
     fondo: await upload('fondo.jpg', jpg('fondo.jpg'), 'image/jpeg', { reuse: false }),
     portada: await upload('portada.jpg', jpg('portada.jpg'), 'image/jpeg', { reuse: false }),
     cierre: await upload('cierre.jpg', jpg('cierre.jpg'), 'image/jpeg', { reuse: false }),
-    grid: await upload(`opciones-${team.map((p) => p.id).join('-')}.svg`, svgBytes(gridSvg(team)), 'image/svg+xml', {
-      reuse: false,
-    }),
   };
+  for (const p of team) p.url = await upload(`foto-${p.id}.svg`, svgBytes(faceSvg(p)), 'image/svg+xml', { reuse: false });
   console.log('Imágenes subidas a Storage.');
 
   // 3. Slides.
@@ -243,7 +295,7 @@ async function subir() {
     ],
     updatedAt: serverTimestamp(),
   });
-  console.log(`Proyecto «${PROYECTO}»: ${slides.length} diapositivas (portada, ${CATEGORIAS.length} categorías + sus ganadores, cierre).`);
+  console.log(`Proyecto «${PROYECTO}»: ${slides.length} diapositivas (portada, regla de oro, ${CATEGORIAS.length} categorías con su presentación, preguntas y ganador, cierre).`);
 }
 
 /** Tallies the votes of the session and writes every winner slide (only when something changed). */
@@ -260,19 +312,27 @@ async function writeWinners(team, votes, uploaded) {
       next.push(s);
       continue;
     }
-    const poll = slides.find((x) => x.id === pollId(i));
-    const counts = {};
-    for (const v of votes) if (v.slideId === pollId(i)) counts[v.opcion] = (counts[v.opcion] ?? 0) + 1;
-    const max = Math.max(0, ...Object.values(counts));
-    const winners = max ? (poll?.options ?? []).filter((o) => counts[o.id] === max).map((o) => byPhoto[o.id] ?? o) : [];
+    // The most voted person(s) of each question of the category.
+    const perQuestion = pollIds(i).map((pid) => {
+      const poll = slides.find((x) => x.id === pid);
+      const counts = {};
+      for (const v of votes) if (v.slideId === pid) counts[v.opcion] = (counts[v.opcion] ?? 0) + 1;
+      const max = Math.max(0, ...Object.values(counts));
+      const winners = max ? (poll?.options ?? []).filter((o) => counts[o.id] === max).map((o) => byPhoto[o.id] ?? o) : [];
+      return { winners, votes: max };
+    });
+    const people = [];
+    for (const { winners } of perQuestion) for (const w of winners) if (!people.some((p) => p.id === w.id)) people.push(w);
     let result = null;
-    if (winners.length) {
-      const key = winners.map((w) => w.id).join('-');
-      uploaded[key] ??= await upload(`ganador-${key}.svg`, svgBytes(winnersSvg(winners)), 'image/svg+xml');
-      result = { winners, votes: max, url: uploaded[key] };
+    if (people.length) {
+      const key = people.map((w) => w.id).join('-');
+      uploaded[key] ??= await upload(`ganador-${key}.svg`, svgBytes(winnersSvg(people)), 'image/svg+xml');
+      result = { perQuestion, people, url: uploaded[key] };
     }
     next.push(winnerSlide(i, s.style, result));
-    summary.push(`${i + 1}. ${CATEGORIAS[i][3]}: ${winners.length ? `${winners.map((w) => w.text).join(' = ')} (${max})` : '—'}`);
+    summary.push(
+      `${i + 1}. ${CATEGORIAS[i].revelado}: ${perQuestion.map(({ winners, votes: n }, k) => `P${k + 1} ${winners.length ? `${winners.map((w) => w.text).join(' = ')} (${n})` : '—'}`).join(' · ')}`,
+    );
   }
   if (JSON.stringify(next) !== JSON.stringify(slides)) {
     await updateDoc(presentacionRef, { slides: next, updatedAt: serverTimestamp() });
@@ -350,9 +410,18 @@ const commands = { subir, ganadores, importar, restaurar: importar };
 if (command === 'muestra') {
   // Preview only: writes the composed images locally (no Firebase writes).
   const team = loadTeam();
-  writeFileSync(join(ASSETS, 'muestra-opciones.svg'), gridSvg(team));
+  writeFileSync(join(ASSETS, 'muestra-opciones.svg'), winnersSvg(team));
   writeFileSync(join(ASSETS, 'muestra-empate.svg'), winnersSvg(team.slice(1, 3)));
-  console.log('Escritas muestra-opciones.svg y muestra-empate.svg en scripts/premios/');
+  // A winner slide where one person won two questions: 2 photos.
+  const [a, b] = team;
+  const sample = winnerSlide(0, STYLE, {
+    perQuestion: [{ winners: [a], votes: 5 }, { winners: [b], votes: 4 }, { winners: [a], votes: 6 }],
+    people: [a, b],
+    url: 'muestra-ganador.svg',
+  });
+  writeFileSync(join(ASSETS, 'muestra-ganador.svg'), winnersSvg([a, b]));
+  writeFileSync(join(ASSETS, 'muestra-ganador.json'), JSON.stringify(sample, null, 2));
+  console.log('Escritas muestra-opciones.svg, muestra-empate.svg, muestra-ganador.svg y .json en scripts/premios/');
   process.exit(0);
 }
 if (!commands[command]) {
