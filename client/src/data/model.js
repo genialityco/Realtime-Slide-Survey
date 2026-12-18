@@ -115,8 +115,51 @@ export function normalizeSlides(slides) {
       options,
       style: slideStyle(s.style),
       image: slideImage(s.image),
+      ...winnersField(type, s.winners),
     };
   });
+}
+
+/** «Winners» content slide: { winners: { from: [pollSlideId…] } } (see withWinners). Other slides have no field. */
+function winnersField(type, winners) {
+  if (type !== 'content' || !Array.isArray(winners?.from)) return {};
+  const from = winners.from.filter((id) => typeof id === 'string' && /^[\w-]{1,40}$/.test(id)).slice(0, 20);
+  return from.length ? { winners: { from } } : {};
+}
+
+const listOf = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names.at(-1)}` : names[0]);
+const votos = (n) => `${n} ${n === 1 ? 'voto' : 'votos'}`;
+
+/**
+ * A «winners» slide filled in from the live tallies (`polls`, as the admin views have them): who got the most
+ * votes in each of its polls (ties included), each person once — so one who won two questions shows up once —
+ * as photo cards under «¡Los ganadores son …!». Before any vote, and for every other slide, the slide as is.
+ */
+export function withWinners(slide, polls) {
+  if (!slide?.winners?.from?.length) return slide;
+  const perPoll = slide.winners.from
+    .map((id) => polls.find((p) => p.slideId === id))
+    .filter(Boolean)
+    .map((p) => {
+      const max = Math.max(0, ...p.options.map((o) => o.votes));
+      return { winners: max ? p.options.filter((o) => o.votes === max) : [], votes: max };
+    });
+  const people = [];
+  for (const { winners } of perPoll) for (const w of winners) if (!people.some((p) => p.id === w.id)) people.push(w);
+  if (!people.length) return slide;
+  const lines = perPoll.map(({ winners, votes }, k) =>
+    winners.length
+      ? `Pregunta ${k + 1}: **${listOf(winners.map((w) => w.text))}** · ${votos(votes)}${winners.length > 1 ? ' cada uno (empate)' : ''}`
+      : `Pregunta ${k + 1}: sin votos`,
+  );
+  const names = listOf(people.map((p) => p.text));
+  return {
+    ...slide,
+    body: lines.join('\n'),
+    question: people.length > 1 ? `¡Los ganadores son ${names}!` : `¡Quien gana es ${names}!`,
+    image: null,
+    winnerCards: people.map(({ id, text, image }) => ({ id, text, image: image ?? null })),
+  };
 }
 
 // ── Registration ───────────────────────────────────────────────────────────

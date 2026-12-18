@@ -119,6 +119,23 @@ export default function SlideView({ slide, results, renderOptions, variant = 'st
                       ))}
                     </ol>
                   ))}
+                {slide.winnerCards?.length > 0 && (
+                  // Filled in by withWinners (admin views): the winners' photos with their names.
+                  <ol className="slide__options slide__options--photos slide__winners" style={boxStyle('options')}>
+                    {slide.winnerCards.map((o) => (
+                      <li key={o.id}>
+                        {o.image ? (
+                          <img className="option-photo" src={o.image} alt="" />
+                        ) : (
+                          <span className="option-photo option-photo--empty" />
+                        )}
+                        <span className="option-line">
+                          <span className="slide__option-text">{o.text}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
               </div>
             )}
           </div>

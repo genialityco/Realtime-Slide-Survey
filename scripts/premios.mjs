@@ -1,11 +1,10 @@
 // Premios Geniality on the published app, without deploying code: uploads the images to Firebase Storage
-// and writes the slides into their own project (simposio_leucemias_2026/evento/proyectos/premios-geniality),
-// then keeps the «winner» slides up to date from the votes. Other projects are never touched.
+// and writes the slides into their own project (simposio_leucemias_2026/evento/proyectos/premios-geniality).
+// Other projects are never touched. The «winner» slides list their category's polls (winners.from): the app
+// itself shows who won each one, live, on the projector and the presenter panel.
 // Uses the public web config (client/.env.production.local); the project's rules are open.
 //
 //   node scripts/premios.mjs subir                 creates / updates the «Premios Geniality» project
-//   node scripts/premios.mjs ganadores             writes the winners of the current (or last) session once
-//   node scripts/premios.mjs ganadores --watch     …and keeps them updated while votes come in (Ctrl+C ends)
 //   node scripts/premios.mjs importar <archivo>    creates a NEW project from a backup (e.g. the symposium slides)
 //
 // Options: --fotos <carpeta> (default D:/Escritorio/Imagenes/premios-2026), --forzar (upload while it is live),
@@ -15,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeApp } from 'firebase/app';
-import { collection, doc, getDoc, getDocs, getFirestore, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, getFirestore, serverTimestamp, setDoc } from 'firebase/firestore';
 import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
 import { CATEGORIAS, REGLA_DE_ORO } from './premios/contenido.mjs';
 
@@ -128,7 +127,7 @@ const face = (p, x, y) => {
 const faceSvg = (p) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${FACE} ${FACE}" width="${FACE}" height="${FACE}">${face(p, 0, 0)}</svg>`;
 
-/** The winner(s) side by side, each with their name below (several may win in one category). */
+/** Photos side by side, each with their name below (preview: «muestra»). */
 function winnersSvg(winners) {
   const gap = 40;
   const h = FACE + 110;
@@ -161,39 +160,22 @@ const pollId = (i, k) => `premio-${i + 1}-p${k + 1}`; // one poll per question o
 const pollIds = (i) => CATEGORIAS[i].preguntas.map((_, k) => pollId(i, k));
 const winnerId = (i) => `premio-${i + 1}-ganador`;
 
-const listOf = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names.at(-1)}` : names[0]);
-const votos = (n) => `${n} ${n === 1 ? 'voto' : 'votos'}`;
-
 /**
- * Winner slide: before any vote «¿Quiénes serán?», then whoever won each of the category's questions,
- * each person once (one who won two questions appears once, so there may be 3, 2 or 1 photos).
- * result: { perQuestion: [{ winners: [person…], votes }], people: [person…], url }.
+ * Winner slide: «¿Quiénes serán?» as saved; the app fills it in from the votes of the polls in winners.from
+ * (who won each question, each person once, with their photos).
  */
-function winnerSlide(i, style, result) {
+function winnerSlide(i, style) {
   const { kicker, revelado: titulo, descripcion } = CATEGORIAS[i];
-  const base = {
+  return {
     id: winnerId(i),
     type: 'content',
     title: `🏆 ${kicker} · ${titulo}`,
+    body: descripcion,
+    question: '¿Quiénes serán? 🥁',
     options: [],
     style: { ...style, textScale: 1.35, contentTop: 14 },
-  };
-  if (!result?.people.length) {
-    return { ...base, body: descripcion, question: '¿Quiénes serán? 🥁', image: null };
-  }
-  const { perQuestion, people } = result;
-  const lines = perQuestion.map(({ winners, votes }, k) =>
-    winners.length
-      ? `Pregunta ${k + 1}: **${listOf(winners.map((w) => w.text))}** · ${votos(votes)}${winners.length > 1 ? ' cada uno (empate)' : ''}`
-      : `Pregunta ${k + 1}: sin votos`,
-  );
-  const names = listOf(people.map((p) => p.text));
-  return {
-    ...base,
-    title: `🏆 ${titulo}`,
-    body: lines.join('\n'),
-    question: people.length > 1 ? `¡Los ganadores son ${names}!` : `¡Quien gana es ${names}!`,
-    image: { url: result.url, position: 'left', size: Math.min(60, 26 + 12 * (people.length - 1)) },
+    image: null,
+    winners: { from: pollIds(i) },
   };
 }
 
@@ -242,7 +224,7 @@ async function buildSlides(team, urls) {
         style,
         image: null,
       })),
-      winnerSlide(i, style, null),
+      winnerSlide(i, style),
     ]),
     imageOnly('premios-cierre', urls.cierre),
   ];
@@ -298,95 +280,6 @@ async function subir() {
   console.log(`Proyecto «${PROYECTO}»: ${slides.length} diapositivas (portada, regla de oro, ${CATEGORIAS.length} categorías con su presentación, preguntas y ganador, cierre).`);
 }
 
-/** Tallies the votes of the session and writes every winner slide (only when something changed). */
-async function writeWinners(team, votes, uploaded) {
-  const data = (await getDoc(presentacionRef)).data();
-  const slides = data?.slides ?? [];
-  if (!slides.some((s) => s.id === winnerId(0))) throw new Error('La presentación no es la de los premios: corre primero «subir».');
-  const byPhoto = Object.fromEntries(team.map((p) => [p.id, p]));
-  const summary = [];
-  const next = [];
-  for (const s of slides) {
-    const i = CATEGORIAS.findIndex((_, j) => winnerId(j) === s.id);
-    if (i < 0) {
-      next.push(s);
-      continue;
-    }
-    // The most voted person(s) of each question of the category.
-    const perQuestion = pollIds(i).map((pid) => {
-      const poll = slides.find((x) => x.id === pid);
-      const counts = {};
-      for (const v of votes) if (v.slideId === pid) counts[v.opcion] = (counts[v.opcion] ?? 0) + 1;
-      const max = Math.max(0, ...Object.values(counts));
-      const winners = max ? (poll?.options ?? []).filter((o) => counts[o.id] === max).map((o) => byPhoto[o.id] ?? o) : [];
-      return { winners, votes: max };
-    });
-    const people = [];
-    for (const { winners } of perQuestion) for (const w of winners) if (!people.some((p) => p.id === w.id)) people.push(w);
-    let result = null;
-    if (people.length) {
-      const key = people.map((w) => w.id).join('-');
-      uploaded[key] ??= await upload(`ganador-${key}.svg`, svgBytes(winnersSvg(people)), 'image/svg+xml');
-      result = { perQuestion, people, url: uploaded[key] };
-    }
-    next.push(winnerSlide(i, s.style, result));
-    summary.push(
-      `${i + 1}. ${CATEGORIAS[i].revelado}: ${perQuestion.map(({ winners, votes: n }, k) => `P${k + 1} ${winners.length ? `${winners.map((w) => w.text).join(' = ')} (${n})` : '—'}`).join(' · ')}`,
-    );
-  }
-  if (JSON.stringify(next) !== JSON.stringify(slides)) {
-    await updateDoc(presentacionRef, { slides: next, updatedAt: serverTimestamp() });
-    console.log(`\n[${new Date().toLocaleTimeString('es-CO')}] Ganadores actualizados:\n  ${summary.join('\n  ')}`);
-  }
-}
-
-async function ganadores() {
-  const evento = (await getDoc(eventoRef)).data();
-  let sid = option('sesion', null);
-  if (!sid) {
-    // The live (or last) session of this project.
-    if ((evento?.proyectoId || 'principal') === PROYECTO) sid = evento?.sessionId;
-    else {
-      const all = await getDocs(collection(db, ROOT, 'evento', 'sesiones'));
-      sid = all.docs
-        .filter((d) => d.data().proyectoId === PROYECTO)
-        .sort((a, b) => (b.data().startedAt?.toMillis?.() ?? 0) - (a.data().startedAt?.toMillis?.() ?? 0))[0]?.id;
-    }
-  }
-  if (!sid) throw new Error('Este proyecto no tiene sesiones. Inicia una en /admin.');
-  const liveHere = evento?.sessionId === sid && evento?.status === 'live';
-  console.log(`Sesión: ${sid} (${liveHere ? `en vivo · ${evento.sessionLabel}` : 'no está en vivo'})`);
-  const team = loadTeam();
-  const uploaded = {};
-  const votos = collection(db, ROOT, 'evento', 'sesiones', sid, 'votos');
-  if (!flag('watch')) {
-    const snap = await getDocs(votos);
-    await writeWinners(team, snap.docs.map((d) => d.data()), uploaded);
-    console.log(`${snap.size} votos contados.`);
-    return process.exit(0);
-  }
-  console.log('Escuchando votos… (Ctrl+C para terminar)');
-  let timer = null;
-  let busy = Promise.resolve();
-  onSnapshot(
-    votos,
-    (snap) => {
-      clearTimeout(timer);
-      const votes = snap.docs.map((d) => d.data());
-      timer = setTimeout(() => {
-        busy = busy.then(() => writeWinners(team, votes, uploaded)).catch((e) => console.error('Error:', e.message));
-      }, 1500);
-    },
-    (e) => console.error('Error:', e.message),
-  );
-  onSnapshot(eventoRef, (s) => {
-    if (s.data()?.sessionId !== sid) {
-      console.log('\nSe inició otra sesión: vuelve a correr el script para seguirla.');
-      process.exit(0);
-    }
-  });
-}
-
 /** Creates a new project from a backup file; nothing existing is overwritten. */
 async function importar() {
   const file = args[1];
@@ -406,30 +299,21 @@ async function importar() {
   console.log(`Nuevo proyecto «${nombre}» (${pid}) con ${data.slides.length} diapositivas.`);
 }
 
-const commands = { subir, ganadores, importar, restaurar: importar };
+const commands = { subir, importar, restaurar: importar };
 if (command === 'muestra') {
   // Preview only: writes the composed images locally (no Firebase writes).
   const team = loadTeam();
   writeFileSync(join(ASSETS, 'muestra-opciones.svg'), winnersSvg(team));
   writeFileSync(join(ASSETS, 'muestra-empate.svg'), winnersSvg(team.slice(1, 3)));
-  // A winner slide where one person won two questions: 2 photos.
-  const [a, b] = team;
-  const sample = winnerSlide(0, STYLE, {
-    perQuestion: [{ winners: [a], votes: 5 }, { winners: [b], votes: 4 }, { winners: [a], votes: 6 }],
-    people: [a, b],
-    url: 'muestra-ganador.svg',
-  });
-  writeFileSync(join(ASSETS, 'muestra-ganador.svg'), winnersSvg([a, b]));
-  writeFileSync(join(ASSETS, 'muestra-ganador.json'), JSON.stringify(sample, null, 2));
-  console.log('Escritas muestra-opciones.svg, muestra-empate.svg, muestra-ganador.svg y .json en scripts/premios/');
+  console.log('Escritas muestra-opciones.svg y muestra-empate.svg en scripts/premios/');
   process.exit(0);
 }
 if (!commands[command]) {
-  console.log('Uso: node scripts/premios.mjs subir | ganadores [--watch] | importar <archivo> [--nombre <nombre>]');
+  console.log('Uso: node scripts/premios.mjs subir | muestra | importar <archivo> [--nombre <nombre>]');
   process.exit(1);
 }
 commands[command]()
-  .then(() => command !== 'ganadores' && process.exit(0))
+  .then(() => process.exit(0))
   .catch((e) => {
     console.error(`Error: ${e.message}`);
     process.exit(1);

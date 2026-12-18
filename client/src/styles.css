@@ -334,6 +334,15 @@ a.badge { text-decoration: none; color: inherit; }
 .slide--stage .option-photo { height: calc(12cqw * var(--s) * var(--el, 1)); }
 .slide--mobile .slide__options--photos { grid-template-columns: repeat(2, 1fr); gap: 12px; }
 .slide--mobile .option-photo { height: 130px; }
+/* Winners slide (withWinners): bigger photo cards, side by side */
+.slide__winners .option-photo { background: none; }
+.slide__winners .slide__option-text { font-weight: 700; }
+.slide--stage .slide__winners {
+  grid-template-columns: repeat(auto-fill, calc(15cqw * var(--s)));
+  margin-top: calc(1.4cqw * var(--s));
+}
+.slide--stage .slide__winners .option-photo { height: calc(15cqw * var(--s)); }
+.slide--align-center .slide__winners { justify-content: center; }
 .option-thumb { width: 1.8em; height: 1.8em; object-fit: cover; border-radius: 4px; vertical-align: middle; flex: none; }
 .vote-photo { width: 64px; height: 64px; object-fit: contain; border-radius: 8px; flex: none; background: rgba(127, 127, 127, 0.08); }
 .option-photo-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; }

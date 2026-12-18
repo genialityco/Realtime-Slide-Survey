@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { db } from './firebase.js';
 import { goToSlide, publishResults, subscribeAdmin } from './data/evento.js';
 import { findIndex } from './simposio.js';
+import { withWinners } from './data/model.js';
 
 /** Live admin view of the event (Firestore listeners), plus `run(fn)` that reports errors. */
 export function useEvento() {
@@ -19,10 +20,10 @@ export function useEvento() {
   return { state, error, run };
 }
 
-/** Current slide, its index and (for polls) the live tally. */
+/** Current slide, its index and (for polls) the live tally; a «winners» slide comes filled in from the tallies. */
 export function currentSlide(state) {
   const index = Math.max(0, findIndex(state.slides, state.evento.slideId));
-  const slide = state.slides[index];
+  const slide = withWinners(state.slides[index], state.polls);
   const poll = state.polls.find((p) => p.slideId === slide.id) ?? null;
   return { index, slide, poll };
 }
